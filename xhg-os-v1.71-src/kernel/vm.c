@@ -1,0 +1,362 @@
+/* ============================================================
+ * MiniOS v1.0 — 页级内存保护
+ * stage2 图省事用 2MB 大页铺了 1GB。v1.0 把第一个 2MB
+ * （0 ~ 0x200000）换成 4KB 细页：内核代码段 + 只读数据
+ * （0x9000 ~ __ro_end）标成只读，谁写就触发 #PF。
+ * 页错误处理：写内核只读区 → 打印警报，把现场 RIP 改到
+ * 恢复函数，shell 活着回来；其他页错误 → 打印后停机。
+ * v1.34 — 用户区 W^X（Write XOR eXecute）：
+ * 用户区四个 2MB 大页也换成 4KB 细页，每页单独管权限——
+ *   代码段页：只读 + 可执行（写它 = #PF）
+ *   数据/栈/堆页：可写 + 禁执行（跳进去 = #PF）
+ * 程序装载时按 ELF 段属性上锁（vm_user_protect），换程序
+ * 前先全部解锁回默认（vm_user_reset）。NX 位要 EFER.NXE
+ * 开了才生效，vm_init 一开始就拧开开关。
+ * ============================================================ */
+#include "kernel.h"
+
+extern char __ro_end[];          /* 链接脚本：只读区结束边界 */
+extern void task_shell(void);   /* 恢复落脚点（noreturn） */
+
+/* v1.67：内核挪到 0x1000000（16MB），三张细页表挂在 PD[8..10]。
+   v1.71：内核链接基址再挪到 0x4000000（64MB），细页表挂 PD[32..34]。
+   PT 页放 0x3A000~0x3C000——内核装载镜像（0x9000~0x39400）之上
+   的空闲 RAM，build.sh 的 KEND 关卡保证镜像永不越界。 */
+#define KPT_BASE  0x3A000UL     /* 内核区三张细页表（PD[32..34]） */
+#define KERN_BASE 0x4000000UL   /* v1.71：内核链接基址挪到 64MB */
+
+/* v1.61 KASLR：stage2 把内核镜像搬到随机物理基址 P 后写进信箱
+   0x5810（dword）。0 = 没启用（老路：恒等映射）。 */
+u64 vm_kaslr_base(void) {
+    return *(u32 *)0x5810UL;
+}
+
+/* v1.34：用户区细页表。v1.71：26 张表搬到 0x100000（低 2MB 恒等
+   大页 pd[0] 里，内核专属），用户区扩成整块 0x200000~0x3600000
+   （52MB，pd[1..26]）——内核堆已让位搬去 0x3E00000（mm.c），
+   brk/mmap 不再被 2MB 缺口卡腰。 */
+#define UPT_BASE   0x100000UL
+#define UPT_COUNT  26                        /* 用户区 52MB / 2MB = 26 张 */
+#define USER_LO    0x200000UL
+#define USER_HI    0x3600000UL
+/* 第 t 张表（0 起）管的 2MB 基址与页目录号：va>>21 - 1 = t */
+static inline u64 upt_lo(int t) { return 0x200000UL + (u64)t * 0x200000UL; }
+static inline int upt_pd(int t) { return t + 1; }
+#define NX_BIT     (1UL << 63)          /* 页表禁执行位（要 EFER.NXE 开关） */
+#define EFER_NXE   (1UL << 11)          /* EFER 第 11 位 = NXE 总开关（不是 63！） */
+#define MSR_EFER   0xC0000080UL
+
+/* 用户页表项的通用底座：P|RW|USER|NX（默认可写禁执行） */
+#define UPT_DEFAULT (0x007UL | NX_BIT)
+
+/* v1.34 修复：用户细页表按当前地址空间找。主空间（CR3=0x1000，
+ * stage2 布局）的 26 张表在 0x100000~0x11A000；fork 出的子空间页表
+ * 跟着子 CR3 走（见 proc.c build_child_cr3：pt1=cr3+0x3000 映射
+ * 0x200000~0x400000 → 副本区 0x3700000，pt2=cr3+0x4000 映射
+ * 0x400000~0x600000 → 0x3900000；0x600000 以上子进程没建映射）。
+ * 以前 reset/protect 一律改主空间的表——子进程 execve 时装载器
+ * 撞上继承来的只读代码页，PAGE FAULT (err 3) 停机。 */
+#define CR3_MAIN 0x1000UL
+#define CHILD_PT_BASE 0x3600000UL    /* 与 proc.c 保持一致 */
+
+static u64 cur_user_cr3(void) {
+    u64 cr3;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    return cr3;
+}
+
+/* 按虚拟地址找当前地址空间的用户页表（不在用户区返回 0） */
+static u64 user_pt_for(u64 va) {
+    u64 cr3 = cur_user_cr3();
+    if (cr3 != CR3_MAIN) {                       /* 子进程：两张表 */
+        if (va >= 0x200000UL && va < 0x400000UL) return cr3 + 0x3000;
+        if (va >= 0x400000UL && va < 0x600000UL) return cr3 + 0x4000;
+        /* v1.71：pd[3..26] 也有细页表了（build_child_cr3 建在
+         * 0x3B10000 起，恒等共享区 + 私有栈）——按子页目录现查 */
+        if (va >= 0x600000UL && va < 0x3600000UL) {
+            u64 pde = *(u64 *)(cr3 + 0x2000 + (va >> 21) * 8);
+            return pde & 0x000FFFFFFFFFF000UL;
+        }
+        return 0;
+    }
+    if (va >= USER_LO && va < USER_HI)
+        return UPT_BASE + (((va >> 21) - 1) * 0x1000);
+    return 0;
+}
+
+static void vm_reload_cr3(void) {
+    u64 cr3;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    asm volatile("mov %0, %%cr3" :: "r"(cr3));
+}
+
+/* 页错误恢复：打印一句就跳回 shell 主循环（不返回） */
+static void pf_recover(void) {
+    console_set_color(0x0C);
+    printf("[vm] shell survived, back to prompt.\n");
+    console_set_color(0x0F);
+    console_putc('\n');
+    shell_len = 0;
+    /* v1.34 修复：先把内核栈退回被弃程序的启动点再进 shell。
+       故障中断帧压在 sys_stack 顶，就地进 shell 会让新 shell 帧
+       贴着栈顶——下一个程序 int 0x80 的中断帧也固定压栈顶，
+       会把还活着的 shell 调用链覆盖掉（实测 run3 exit 后内核
+       拿用户区字节当代码跑）。saved_rsp 之上全是可弃的旧链，
+       新 shell 在它下面重新长，互不干扰。 */
+    extern u64 saved_rsp;
+    if (saved_rsp)
+        asm volatile("mov %0, %%rsp" :: "r"(saved_rsp));
+    /* v1.19 修复：异常门进来时 CPU 已自动关中断（IF=0），如果就这样
+       跳回 shell，shell 一 hlt 全系统睡死（心跳、按键全停）。
+       必须先 sti 把中断开回来，再回 shell。 */
+    asm volatile("sti");
+    task_shell();                /* noreturn：重新打印 mini> 并继续收键 */
+}
+
+/* 中断帧布局：isr.asm 的 pf_stub 压了 15 个寄存器，
+   CPU 又压了 SS RSP RFLAGS CS RIP ERR（err 在最外层） */
+struct pf_frame {
+    u64 regs[15];                /* rax rcx rdx rsi rdi r8-r11 rbx rbp r12-r15 */
+    u64 err;
+    u64 rip;
+    u64 cs;
+    u64 rflags;
+    u64 rsp;
+    u64 ss;
+};
+
+void pf_handler(u64 *sp) {
+    struct pf_frame *f = (struct pf_frame *)sp;
+    u64 cr2;
+    asm volatile("mov %%cr2, %0" : "=r"(cr2));
+
+    if ((f->err & 0x1) && (f->err & 0x2) &&          /* 写了只读页 */
+        cr2 >= KERN_BASE && (u64)__ro_end > cr2) {
+        sched_hold(1);
+        console_set_color(0x0C);
+        printf("[vm] PAGE FAULT: write to read-only kernel memory\n");
+        printf("[vm]   address %x blocked, rip=%x, instruction skipped.\n", cr2, f->rip);
+        console_set_color(0x0F);
+        sched_hold(0);
+        f->rip = (u64)pf_recover;    /* 跳过闯祸的写指令，回 shell */
+        return;
+    }
+    /* v1.34：用户区的锁也接住——ring 3 程序写只读代码页、
+       或跳进禁执行页，都算越权，拦下后回 shell（程序了断，
+       系统活着）。内核态碰用户区的锁照旧停机（那是内核的锅）。 */
+    if ((f->err & 0x1) && cr2 >= USER_LO && cr2 < USER_HI && (f->cs & 3)) {
+        sched_hold(1);
+        console_set_color(0x0C);
+        if (f->err & 0x2)
+            printf("[vm] BLOCKED: user program wrote to read-only page\n");
+        else if (f->err & 0x10)
+            printf("[vm] BLOCKED: user program jumped to non-executable page\n");
+        else {
+            sched_hold(0);
+            goto halt;               /* 其他用户区保护错按老规矩办 */
+        }
+        printf("[vm]   address %x, program stopped, shell survived.\n", cr2);
+        console_set_color(0x0F);
+        sched_hold(0);
+        pf_recover();                /* v1.34 修复：直接回 shell（noreturn）。
+                                        不能设 f->rip 走 iret——cs 还是 ring 3，
+                                        用户态执行内核代码会二次缺页停机。 */
+        return;
+    }
+    /* 其他页错误：报地址和错误码后停机（裸机没别的活路） */
+halt:
+    sched_hold(1);
+    console_set_color(0x0C);
+    printf("[vm] PAGE FAULT at %x (err %x) - halted.\n", cr2, (u32)f->err);
+    printf("[vm]   rip=%x rsp=%x tick=%x\n", f->rip, f->rsp, (u32)sys_ticks);
+    console_set_color(0x0F);
+    for (;;) asm volatile("cli; hlt");
+}
+
+/* v1.13：兜底异常处理（0~31 号，#PF 除外）。
+   用户程序踩到不支持的指令（如 #UD）时接住，报 RIP 回 shell，
+   不再让无门的异常连锁成三重重启。 */
+void default_handler(u64 *sp, int has_ec) {
+    /* v1.14 修正：带错误码的异常（#GP 等）CPU 多压一个错误码，
+       RIP 在 sp[16]；以前一律读 sp[15]，#GP 时打的是错误码不是
+       RIP——「at 2038」假象的一半来源。 */
+    u64 rip = has_ec ? sp[16] : sp[15];
+    sched_hold(1);
+    console_set_color(0x0C);
+    if (has_ec)
+        printf("[cpu] exception in user program: err=%x rip=%x - stopped.\n",
+               sp[15], rip);
+    else
+        printf("[cpu] exception in user program at %x - stopped.\n", rip);
+    printf("[cpu] back to shell.\n");
+    console_set_color(0x0F);
+    sched_hold(0);
+    pf_recover();                /* noreturn */
+}
+
+/* 把内核区（PD[8..10]）换成 4KB 细页并给内核上锁 */
+void vm_init(void) {
+    u64 *pd = (u64 *)0x3000UL;       /* stage2 建的页目录 */
+
+    /* v1.34：先拧开 EFER.NXE——NX 位不开这个开关就是保留位，
+       页表里写了它 CPU 直接报错。必须在任何带 NX 的页表项
+       生效前打开。 */
+    u64 efer = rdmsr(MSR_EFER);
+    wrmsr(MSR_EFER, efer | EFER_NXE);
+
+    /* v1.34：用户区 2MB 大页全部换成 4KB 细页（每页可单独管权限）。
+       默认 P|RW|USER|NX：可写、禁执行——栈和堆天生就该这样，
+       代码段的执行权等装载器按 ELF 段属性再发。
+       v1.71：26 张表铺满 0x200000~0x3600000。 */
+    for (int t = 0; t < UPT_COUNT; t++) {
+        u64 *upt = (u64 *)(UPT_BASE + (u64)t * 0x1000);
+        for (u32 i = 0; i < 512; i++)
+            upt[i] = (upt_lo(t) + (u64)i * 0x1000) | UPT_DEFAULT;
+        /* 页目录项换成细页表：P|RW|USER（去掉 PS 大页位） */
+        pd[upt_pd(t)] = (u64)upt | 0x007;
+    }
+
+    /* v1.13：开 CR4.OSFXSR。不开它 CPU 对一切 SSE 指令报 #UD——
+       内核 -mno-sse 编译所以从没发现；glibc 程序一上来就 movd xmm。 */
+    u64 cr4;
+    asm volatile("mov %%cr4, %0" : "=r"(cr4));
+    asm volatile("mov %0, %%cr4" :: "r"(cr4 | (1UL << 9)));
+
+    /* v1.67：内核区三张细页表（PD[8..10]，stage2 已建好并挂上）。
+     * KASLR 未启用时（老路）重建恒等映射。 */
+    for (int t = 0; t < 3; t++) {
+        u64 *kpt = (u64 *)(KPT_BASE + (u64)t * 0x1000);
+        if (vm_kaslr_base() == 0)
+            for (u32 i = 0; i < 512; i++)
+                kpt[i] = (KERN_BASE + (u64)t * 0x200000 + (u64)i * 0x1000) | 0x003;
+    }
+
+    /* 内核代码 + 只读数据：收走写权限（跨三张 PT 索引） */
+    for (u64 a = KERN_BASE; a < (u64)__ro_end; a += 4096) {
+        u64 idx = (a - KERN_BASE) >> 12;
+        u64 *kpt = (u64 *)(KPT_BASE + (idx >> 9) * 0x1000);
+        kpt[idx & 0x1FF] &= ~0x2ULL;
+    }
+
+    /* v1.1：第二个 2MB（0x200000~0x400000）划给用户态。
+       加上 USER 位，ring 3 才有资格访问——用户程序和它的栈都在这。
+       坑：x86 的权限检查是四级页表逐级「与」——PML4、PDPT、PD
+       任何一级没给 USER 位，整条路都算内核专属。所以上层两级
+       也要补上（它们只是放行，真正的门禁还在最末级的 PDE 上）。
+       v1.34：pd[1..26] 已在上面换成细页表（自带 USER 位），这里
+       不再动它们。 */
+    *(u64 *)0x1000UL |= 0x4;         /* PML4[0] */
+    *(u64 *)0x2000UL |= 0x4;         /* PDPT[0] */
+
+    /* v1.2：网卡 MMIO 的「路」等 PCI 扫描拿到真实地址再修
+       （见 vm_map_device，net_init 里调用）。
+       坑：0x5000 是 stage2 存 8x8 字库的地方（清了它屏幕就全白），
+       挑 0x6000 这页真空闲的放新页目录。 */
+    u64 *pdpt = (u64 *)0x2000UL;
+    u64 *net_pd = (u64 *)0x6000UL;
+    for (u32 i = 0; i < 512; i++) net_pd[i] = 0;
+    pdpt[3] = 0x6000UL | 0x003;      /* 第 4 个 1GB 段（0xC0000000+）挂上新页目录 */
+
+    /* 改完页表必须刷 TLB：CPU 会缓存查表结果，不刷就用旧账 */
+    u64 cr3;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    asm volatile("mov %0, %%cr3" :: "r"(cr3));
+
+    /* 关键开关：CR0.WP。不开它，内核态（ring 0）写只读页是
+       静默放行的，#PF 根本不触发——锁了也白锁 */
+    u64 cr0;
+    asm volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 |= (1UL << 16);              /* WP = Write Protect */
+    asm volatile("mov %0, %%cr0" :: "r"(cr0));
+
+    /* 挂页错误门（14 号异常） */
+    extern char pf_stub;
+    idt_set_gate(14, &pf_stub);
+}
+
+/* v1.2：把设备 MMIO 所在的 2MB 映进内核地址空间（P|RW，2MB 大页）。
+   PCI 扫描拿到网卡 BAR 真实地址后调用，CPU 才摸得到寄存器。 */
+void vm_map_device(u64 phys) {
+    u64 base = phys & ~0x1FFFFFULL;              /* 对齐到 2MB */
+    u64 *net_pd = (u64 *)0x6000UL;
+    net_pd[(base - 0xC0000000UL) / 0x200000UL] = base | 0x83;  /* P|RW|PS(2MB) */
+    u64 cr3;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    asm volatile("mov %0, %%cr3" :: "r"(cr3));   /* 刷 TLB */
+}
+
+/* ============================================================
+ * v1.34 — 用户区 W^X 上锁/解锁
+ * ============================================================ */
+
+/* 全部解锁回默认：P|RW|USER|NX（可写禁执行）。
+   换程序前必须调——上一个程序留下的只读代码页会让装载器
+   写不进新字节（CR0.WP 对内核也生效）。 */
+void vm_user_reset(void) {
+    u64 cr3 = cur_user_cr3();
+    if (cr3 != CR3_MAIN) {           /* 子进程：表在子 CR3，物理是副本区 */
+        u64 *upt[2] = { (u64 *)(cr3 + 0x3000), (u64 *)(cr3 + 0x4000) };
+        u64 upt_lo2[2] = { 0x3700000UL, 0x3900000UL };
+        for (int t = 0; t < 2; t++)
+            for (u32 i = 0; i < 512; i++)
+                upt[t][i] = (upt_lo2[t] + (u64)i * 0x1000) | UPT_DEFAULT;
+        /* v1.71：pd[3..25] 恒等共享区解锁回默认。pd[26] 不动——
+         * 里面是子进程的私有栈副本（0x3B00000），execve 换程序
+         * 后新栈还落在这些页上，重置成恒等会把栈写回父进程。 */
+        for (int t = 2; t < 25; t++) {
+            u64 pt = user_pt_for(upt_lo(t));
+            if (!pt) continue;
+            u64 *e = (u64 *)pt;
+            for (u32 i = 0; i < 512; i++)
+                e[i] = (upt_lo(t) + (u64)i * 0x1000) | UPT_DEFAULT;
+        }
+    } else {
+        /* v1.71：26 张表全量重置（主空间整块用户区） */
+        for (int t = 0; t < UPT_COUNT; t++) {
+            u64 *upt = (u64 *)(UPT_BASE + (u64)t * 0x1000);
+            for (u32 i = 0; i < 512; i++)
+                upt[i] = (upt_lo(t) + (u64)i * 0x1000) | UPT_DEFAULT;
+        }
+    }
+    vm_reload_cr3();
+}
+
+/* 区间版解锁：只动 [va, va+len) 的页。
+   动态程序先装主程序再装 ld.so——全局 reset 会把主程序刚上好
+   的 W^X 锁一起抹掉（执行权没了，跳进入口就停机）。 */
+void vm_user_reset_range(u64 va, u64 len) {
+    u64 start = va & ~0xFFFUL;
+    u64 end = (va + len + 0xFFFUL) & ~0xFFFUL;
+    for (u64 a = start; a < end; a += 0x1000) {
+        u64 pt = user_pt_for(a);
+        if (!pt) continue;
+        u64 *e = &((u64 *)pt)[(a >> 12) & 0x1FF];
+        u64 phys = *e & 0x000FFFFFFFFFF000UL;
+        *e = phys | UPT_DEFAULT;
+    }
+    vm_reload_cr3();
+}
+
+/* 给 [va, va+len) 上锁：x=1 发执行权（收写权限），w=1 发写权限
+ * （收执行权）。两个都给或段边界跨页的页，按宽松处理（可写可
+ * 执行）——宁可少锁一页，不能把程序锁死。装载器按 ELF 段调，
+ * 段属性：PF_X=执行 PF_W=写。 */
+void vm_user_protect(u64 va, u64 len, int x, int w) {
+    if (len == 0) return;
+    u64 start = va & ~0xFFFUL;
+    u64 end = (va + len + 0xFFFUL) & ~0xFFFUL;
+    for (u64 a = start; a < end; a += 0x1000) {
+        u64 pt = user_pt_for(a);
+        if (!pt) continue;
+        u64 *e = &((u64 *)pt)[(a >> 12) & 0x1FF];   /* v1.34 修复：4KB 索引只取低 9 位 */
+        int inside = (a >= va) && (a + 0x1000 <= va + len);
+        u64 phys = *e & 0x000FFFFFFFFFF000UL;
+        if (inside && x && !w)          /* 纯代码页：只读可执行 */
+            *e = phys | 0x005UL;        /* P|USER，收 RW 收 NX */
+        else if (inside && !x && w)     /* 纯数据页：可写禁执行 */
+            *e = phys | 0x007UL | NX_BIT;
+        else                            /* 边界页/两样都要：宽松放行 */
+            *e = phys | 0x007UL;        /* P|RW|USER 可写可执行 */
+    }
+    vm_reload_cr3();
+}
