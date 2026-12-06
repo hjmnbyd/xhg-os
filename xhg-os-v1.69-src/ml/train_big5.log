@@ -1,0 +1,13 @@
+corpus 25881 bytes
+step 1 loss 5.5325 lr 0.00100 elapsed 2s
+step 20 loss 4.2348 lr 0.00100 elapsed 45s
+step 40 loss 3.9429 lr 0.00100 elapsed 87s
+step 60 loss 3.9200 lr 0.00100 elapsed 129s
+step 80 loss 3.2833 lr 0.00100 elapsed 172s
+step 100 loss 2.9773 lr 0.00100 elapsed 214s
+step 120 loss 2.8643 lr 0.00100 elapsed 257s
+step 140 loss 2.6949 lr 0.00100 elapsed 300s
+step 160 loss 2.6178 lr 0.00100 elapsed 343s
+step 180 loss 2.7181 lr 0.00100 elapsed 385s
+step 200 loss 2.6226 lr 0.00100 elapsed 428s
+ckpt saved at step 200
