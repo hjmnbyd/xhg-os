@@ -1,0 +1,1745 @@
+/* ============================================================
+ * MiniOS v1.12/1.13 — Linux 兼容层（翻译官）
+ * 目标：让「真正的 Linux 程序」（静态 ELF，用 syscall 指令）
+ *   直接在 MiniOS 上跑。原理与 WSL 同源：程序以为自己在跟
+ *   Linux 内核说话，中间这个翻译官把 Linux 的调用号和参数
+ *   翻成 MiniOS 自己的服务。
+ * v1.12 第一级：write/exit/read，跑通纯汇编 hello。
+ * v1.13 第二级：brk + arch_prctl(TLS) + auxv 栈布置，
+ *   跑通 gcc 编译的 glibc 静态 C 程序。
+ *
+ * syscall 指令与 int 0x80 的区别：
+ *   - 进内核不换栈、不压 SS/RSP（用户 rsp 要自己保存）；
+ *   - 返回地址存 RCX，rflags 存 R11，sysretq 原路送回；
+ *   - 需要 MSR：EFER.SCE 开指令、STAR 放段选择子、
+ *     LSTAR 放入口地址、FMASK 掩 rflags。
+ * ============================================================ */
+#include "kernel.h"
+
+/* ---- Linux x86-64 调用号 ---- */
+#define LNX_READ          0
+#define LNX_WRITE         1
+#define LNX_MMAP          9
+#define LNX_MPROTECT      10
+#define LNX_MUNMAP        11
+#define LNX_BRK           12
+#define LNX_RT_SIGACTION  13
+#define LNX_RT_SIGPROCMASK 14
+#define LNX_RT_SIGRETURN  15     /* v1.30：handler 返回经 restorer 走这里 */
+#define LNX_IOCTL         16
+#define LNX_WRITEV        20
+#define LNX_READV         19     /* v1.40：musl 的 fread 底下走它（x86_64 readv=19，与 writev=20 同排；120 是当初登记错的号） */
+#define LNX_ACCESS        21
+#define LNX_GETTIMEOFDAY  31
+#define LNX_GETPID        39
+#define LNX_GETUID        102
+#define LNX_GETGID        104    /* v1.54 修正：x86-64 getgid=104（103 是 syslog），
+                                    旧号从别的架构抄来，以前恒回 1000 没暴露 */
+#define LNX_GETEUID       107    /* v1.54 修正：x86-64 geteuid=107（busybox id 实锤） */
+#define LNX_GETEGID       108    /* v1.54 修正：x86-64 getegid=108 */
+#define LNX_GETGROUPS     115    /* v1.54：补充组账目（x86-64 getgroups=115，
+                                    111 是 getpgrp）——报 0 个，busybox id 安心 */
+#define LNX_UNAME         63     /* v1.36 修正：x86-64 的 uname 是 63，
+                                    122 其实是 sched_getscheduler——旧号
+                                    是从别的架构抄来的笔误，busybox 没调
+                                    uname 所以一直没炸，links 踩到了 */
+#define LNX_STAT          4      /* v1.36：musl 的 stat() 直接走 4 号，
+                                    glibc 才走 newfstatat(262) */
+#define LNX_CLOCK_GETTIME 228
+#define LNX_FUTEX         202
+#define LNX_EXIT          60
+#define LNX_GETTID        186     /* v1.67：线程要真 tid，不能再拿 pid 冒充 */
+#define LNX_ARCH_PRCTL    158
+#define LNX_EXIT_GROUP    231
+#define LNX_EPOLL_CREATE1 291     /* v1.67：epoll 三件套（glibc 实测 291） */
+#define LNX_EPOLL_WAIT    232
+#define LNX_EPOLL_CTL     233
+#define LNX_EPOLL_PWAIT   281     /* epoll_pwait：掩码参数忽略，照 wait 办 */
+#define LNX_SET_TID_ADDR  218
+#define LNX_SET_ROBUST_LIST 273
+#define LNX_PRLIMIT64     302
+#define LNX_GETRANDOM     318
+#define LNX_RSEQ          334
+/* ---- v1.18：进程家族 ---- */
+#define LNX_CLONE         56
+#define LNX_FORK          57
+#define LNX_EXECVE        59
+#define LNX_WAIT4         61
+#define LNX_KILL          62
+#define LNX_TGKILL        234    /* v1.30：glibc 的 raise() 底下走它 */
+#define LNX_GETPPID       110    /* x86-64 getppid=110（106 是 setgid，别记混） */
+/* ---- v1.19：文件描述符 ---- */
+#define LNX_OPEN          2
+#define LNX_CLOSE         3
+#define LNX_FSTAT         5
+#define LNX_LSEEK         8
+#define LNX_PREAD         17     /* v1.20：定偏移读（ld.so 映射动态库用） */
+#define LNX_MADVISE       28     /* v1.20：内存使用建议，装没事 */
+#define LNX_OPENAT        257    /* glibc 的 fopen 走 openat */
+#define LNX_NEWFSTATAT    262    /* glibc 的 stat 走 newfstatat */
+/* ---- v1.21：网络（socket 系统调用）---- */
+#define LNX_SOCKET        41     /* socket(domain, type, protocol) */
+#define LNX_CONNECT       42     /* connect(fd, sockaddr*, len) */
+#define LNX_SENDTO        44     /* glibc 的 send() 底下走 sendto */
+#define LNX_RECVFROM      45     /* glibc 的 recv() 底下走 recvfrom */
+/* ---- v1.68：服务端 socket 与多路等待 ---- */
+#define LNX_POLL          7      /* poll(fds, nfds, timeout) */
+#define LNX_SELECT        23     /* select(nfds, rset, wset, eset, timeval*) */
+#define LNX_ACCEPT        43     /* accept(fd, addr, addrlen) */
+#define LNX_BIND          49     /* bind(fd, sockaddr*, len) */
+#define LNX_LISTEN        50     /* listen(fd, backlog) */
+#define LNX_GETSOCKNAME   51     /* getsockname(fd, addr*, addrlen*) */
+#define LNX_GETPEERNAME   52     /* getpeername(fd, addr*, addrlen*) */
+#define LNX_SETSOCKOPT    54     /* setsockopt(fd, lvl, opt, val, len) */
+#define LNX_GETSOCKOPT    55     /* getsockopt(fd, lvl, opt, val, len*) */
+#define LNX_TIMERFD_CREATE 253  /* timerfd_create(clockid, flags) */
+#define LNX_TIMERFD_SETTIME 254 /* timerfd_settime(fd, flags, new, old) */
+#define LNX_TIMERFD_GETTIME 255 /* timerfd_gettime(fd, curr) */
+#define LNX_PSELECT6      270    /* pselect6(nfds, r, w, e, timespec*, sigmask*) */
+#define LNX_PPOLL         271    /* ppoll(fds, nfds, timespec*, sigmask) */
+#define LNX_EVENTFD       284    /* eventfd(initval, flags) */
+#define LNX_ACCEPT4       288    /* accept4(fd, addr, addrlen, flags) */
+#define LNX_EVENTFD2      290    /* eventfd2(initval, flags) */
+/* ---- v1.22：管道、睡眠与小零件 ---- */
+#define LNX_PIPE          22     /* pipe(fildes[2]) */
+#define LNX_PIPE2         293    /* glibc 的 pipe() 底下走 pipe2(fds, 0) */
+#define LNX_DUP           32     /* dup(oldfd)：找最小空格 */
+#define LNX_DUP2          33     /* dup2(oldfd, newfd) */
+#define LNX_NANOSLEEP     35     /* nanosleep(req, rem)：睡一会儿 */
+#define LNX_FCNTL         72     /* fcntl：glibc 偶尔问一句，装没事 */
+#define LNX_GETCWD        79     /* getcwd(buf, size)：MiniOS 只有 / */
+#define LNX_CLOCK_NANOSLEEP 230  /* clock_nanosleep(clk, flags, req, rem) */
+/* ---- v1.25：目录遍历与文件操作 ---- */
+#define LNX_RENAME        82     /* rename(old, new) */
+#define LNX_MKDIR         83     /* mkdir(path, mode)：mode 装没事 */
+#define LNX_RMDIR         84     /* rmdir(path) */
+#define LNX_UNLINK        87     /* unlink(path)：删文件 */
+#define LNX_GETDENTS64    217    /* getdents64(fd, dirp, count)：目录项批量读 */
+#define AT_FDCWD          (-100) /* openat 的「相对当前目录」记号 */
+
+/* ---- v1.70：兼容层四档冲刺（小调用 + procfs 配套）----
+ * 号段全部按 Linux x86-64 原生号，busybox/glibc 实测对表。 */
+#define LNX_LSTAT         6      /* lstat(path, buf)：busybox ls 点文件类型 */
+#define LNX_PWRITE64      18     /* pwrite64(fd, buf, n, off)：busybox cp 灌内容 */
+#define LNX_MREMAP        25     /* mremap(old, old_sz, new_sz, flags) */
+#define LNX_SENDFILE      40     /* sendfile(out, in, off*, n)：cat/cp 快车道 */
+#define LNX_CHDIR         80     /* chdir(path)：切工作目录 */
+#define LNX_SYMLINK       88     /* symlink(target, linkpath)：MFS 无符号链接 */
+#define LNX_READLINK      89     /* readlink(path, buf, sz)：/proc/self/fd/N */
+#define LNX_CHMOD         90     /* chmod(path, mode)：存在校验后装没事 */
+#define LNX_FCHMOD        91     /* fchmod(fd, mode) */
+#define LNX_GETRUSAGE     98     /* getrusage(who, usage)：清零账本 */
+#define LNX_SYSINFO       99     /* sysinfo(info)：busybox free/ps 问内存 */
+#define LNX_SIGALTSTACK   131    /* sigaltstack(new, old)：装没事 */
+#define LNX_EPOLL_CREATE  213    /* epoll_create(size)：size 参数早废弃 */
+#define LNX_READLINKAT    267    /* readlinkat(dirfd, path, buf, sz) */
+#define LNX_FCHMODAT      268    /* fchmodat(dirfd, path, mode) */
+#define LNX_FACCESSAT     269    /* faccessat(dirfd, path, mode, flags) */
+#define LNX_DUP3          292    /* dup3(oldfd, newfd, flags)：flags 装没事 */
+
+/* ---- v1.67：epoll ----
+ * 表 4 个实例 × 每实例 16 项。epfd 从 140 起（140..143），和
+ * socket（100-103）、普通 fd 互不干扰。用户态 struct epoll_event
+ * 是 packed 布局（glibc 实测反汇编证实）：events u32 在 +0，
+ * data u64 在 +4，每项共 12 字节——填回 events 数组按 12 字节
+ * 步长写，别按 16 字节对齐布局。 */
+#define EPINST_N 4
+#define EPEV_N   16
+#define EPFD_BASE 140
+static struct epinst {
+    int inuse;
+    struct { int inuse; int fd; u32 events; u64 data; } ev[EPEV_N];
+} epinst[EPINST_N];
+
+static int epfd_ok(u64 epfd) {
+    return epfd >= EPFD_BASE && epfd < EPFD_BASE + EPINST_N &&
+           epinst[epfd - EPFD_BASE].inuse;
+}
+
+/* arch_prctl 的功能码（x86_64，注意是 0x1001 起，不是十进制 1001——
+   第一版写成十进制，ARCH_SET_FS 永远匹配不上，glibc 直接报 TLS 错） */
+#define ARCH_SET_GS   0x1001
+#define ARCH_SET_FS   0x1002
+#define ARCH_GET_FS   0x1003
+#define ARCH_GET_GS   0x1004
+#define MSR_FS_BASE   0xC0000100
+#define MSR_GS_BASE   0xC0000101
+
+/* linux_syscall 的返回值约定：exit 用特殊值通知汇编走「回 ring 0」路径
+   （SYSC_EXIT_MAGIC 定义在 kernel.h，v1.18 起 proc.c 也要用） */
+/* v1.34：MSR 读写搬到 kernel.h 了（vm.c 开 EFER.NXE 也要用） */
+
+#define MSR_EFER   0xC0000080
+#define MSR_STAR   0xC0000081
+#define MSR_LSTAR  0xC0000082
+#define MSR_FMASK  0xC0000084
+#define EFER_SCE   0x01
+
+extern void syscall_stub(void);   /* user.asm：syscall 指令的内核入口 */
+
+/* syscall 进内核不换栈：这里备一个专用内核栈（单用户任务模型下安全） */
+static u64 sysc_stack[4096] __attribute__((aligned(16)));
+u64 sysc_krsp;   /* user.asm 读：内核栈顶 */
+u64 sysc_ursp;   /* user.asm 读写：用户 rsp 暂存 */
+
+/* v1.60 KPTI：白名单取址口——syscall 专用内核栈。exit 路径
+ * （syscall_stub .exit_path → user_resume）在 shell 栈上跑，但保险
+ * 起见把本栈也入影子白名单（supervisor-only，ring3 直接摸照样 #PF）。 */
+u64 kpti_sysc_stack_addr(void) { return (u64)sysc_stack; }
+
+void linuxabi_init(void) {
+    /* EFER 打开 SCE 位：允许执行 syscall 指令（stage2 只开了 LME） */
+    u64 efer = rdmsr(MSR_EFER);
+    wrmsr(MSR_EFER, efer | EFER_SCE);
+
+    /* STAR：bits 47:32 = 内核 CS（16 位），SS 由硬件强制 = CS+8；
+       bits 63:48 = sysret 用户段基：SS = 该值+8、CS = 该值+16
+       （都强制 RPL3——用户数据必须在用户代码下面紧挨着，
+       这是 AMD/Intel 的真实约定，Linux 的 GDT 就是这么排的）。
+       内核段对：CS=0x50、SS=0x58（gdt.c 相邻对）；
+       用户段基写 0x20 → sysret 给出 CS=0x33、SS=0x2B，与真 Linux
+       用户态完全一致，enter_user 也用同一对。
+       坑（v1.14 实测）：这里曾写 0x2028，以为 63:56=CS、55:48=SS，
+       结果 sysret 装进用户态的是 0x203B/0x2033 两个野选择子
+       （超出 GDT limit）。QEMU 对 sysret 装段不校验（描述符缓存
+       直接写死平坦段），程序照跑，直到下一次时钟中断 iretq 重装
+       CS 才 #GP——错误码 0x2038，即「开机 10 秒内跑 linux2 必崩」
+       的真相（其实跟开机多久无关，崩在程序第一次 syscall 之后的
+       第一个时钟 tick；程序快过 tick 就逃逸，所以时崩时不崩）。 */
+    wrmsr(MSR_STAR, ((u64)0x20 << 48) | ((u64)0x50 << 32));
+
+    /* LSTAR：syscall 跳进内核的落点 */
+    wrmsr(MSR_LSTAR, (u64)syscall_stub);
+
+    /* FMASK：进内核期间清 IF（关中断），r11 里存的是用户完整 rflags，
+       sysret 原样恢复——中断状态不受影响 */
+    wrmsr(MSR_FMASK, ~0x200ULL);
+
+    sysc_krsp = (u64)&sysc_stack[4096];
+    /* v1.18：进程档案还没建时（裸 linux 程序），桩用全局默认值 */
+    cur_ursp_slot = &sysc_ursp;
+    cur_kstack_top = sysc_krsp;
+}
+
+/* ---- v1.13：程序堆（brk）----
+ * 真 Linux 里内核给每个进程记一个 program break（堆顶），
+ * 初始在 bss 结尾，glibc 用 sbrk/brk 往上要内存（TLS、stdio 缓冲）。
+ * v1.18 起每进程一份（存进程档案），fork 的子进程继承，
+ * exec 后重设——父子进程的堆互不干扰。 */
+void linuxabi_set_brk(u64 start) {
+    struct proc *p = (struct proc *)proc_cur();
+    if (!p) return;
+    p->brk_min = p->brk_cur = (start + 0xFFF) & ~0xFFFULL;
+    p->brk_max = 0x5F0000;       /* 离用户栈顶（0x5FF000）留一页保险 */
+}
+
+/* ---- v1.17：mmap 区（匿名映射）----
+ * glibc 的 malloc 对大块内存（默认 >128KB）不走 brk 走 mmap。
+ * 静态程序：链接在 0x400000 起，用户区下半段 0x200000~0x400000
+ * 平时空着——正好当 mmap 区，从下往上 bump 分配。
+ * 动态程序（v1.20）：mmap 区挪到高位 0x840000~0xBFF000——ld.so
+ * 装在 0x800000，约 2.1MB 的 libc 由 ld.so mmap 进来，下半段装不下。 */
+#define MMAP_BASE  0x200000UL
+#define MMAP_TOP   0x3F0000UL       /* 离程序区（0x400000）留 64KB 保险 */
+#define MMAP_DYN_BASE 0x840000UL    /* v1.20：动态程序的 mmap 区（ld.so 上面） */
+#define MMAP_DYN_TOP  0xBFF000UL
+
+void linuxabi_reset_mmap(void) {
+    struct proc *p = (struct proc *)proc_cur();
+    if (!p) return;
+    if (linux_interp_base) {                 /* 动态程序：挪到高位区 */
+        p->mmap_base = MMAP_DYN_BASE;
+        p->mmap_top = MMAP_DYN_TOP;
+    } else {
+        p->mmap_base = MMAP_BASE;
+        p->mmap_top = MMAP_TOP;
+    }
+    p->mmap_cur = p->mmap_base;
+}
+
+static u64 do_mmap(u64 addr, u64 len) {
+    struct proc *p = (struct proc *)proc_cur();
+    u64 base = p ? p->mmap_base : MMAP_BASE;
+    u64 top  = p ? p->mmap_top  : MMAP_TOP;
+    u64 cur = p ? p->mmap_cur : base;
+    if (len == 0) return (u64)-22;              /* -EINVAL */
+    len = (len + 0xFFF) & ~0xFFFULL;            /* 按页对齐 */
+    if (addr) {                                  /* 带地址：MAP_FIXED 语义 */
+        if (addr < base || addr + len > top) return (u64)-12; /* -ENOMEM */
+        /* v1.34：旧映射可能是 RO+X（如上一轮程序的 libc 页），
+         * 内核直接写只读页会停机——先按区间解锁成 RW+NX 再清零。 */
+        vm_user_reset_range(addr, len);
+        for (u64 k = 0; k < len; k++) ((u8 *)addr)[k] = 0;
+        return addr;
+    }
+    if (cur + len > top) return (u64)-12;
+    u64 ret = cur;
+    if (p) p->mmap_cur = cur + len;
+    vm_user_reset_range(ret, len);               /* v1.34：同上，bump 路径 */
+    for (u64 k = 0; k < len; k++) ((u8 *)ret)[k] = 0;
+    return ret;
+}
+
+/* ---- v1.13：布置 glibc 期待的用户栈 ----
+ * Linux 程序 _start 一进来就从 rsp 里读 argc/argv/envp/auxv
+ * （auxv 是内核塞给程序的「启动参数小纸条」，glibc 没它起不来：
+ * AT_PAGESZ 页大小、AT_RANDOM 栈金丝雀种子、AT_PHDR 自己的头……）。
+ * 真 Linux 由内核搭好这页栈，这里照着搭一份。
+ * v1.18：去掉 static——execve 换程序时也要重新搭。
+ * v1.20：动态程序跳进的是 ld.so 的入口，但 AT_ENTRY 仍要写
+ * 主程序入口（ld.so 链接完跳过去的地方）；AT_BASE 告诉 ld.so
+ * 自己被装在了哪。两个值由 linux6 命令提前放进全局变量。 */
+u64 linux_interp_base = 0;    /* 动态：ld.so 装载基址；静态：0 */
+u64 linux_prog_entry = 0;     /* 动态：主程序入口（AT_ENTRY 用） */
+
+/* ---- v1.25：真实 argv（busybox ls / 这类「程序名 + 参数」用）。
+ * shell 填好 linux_argv/linux_argc 再调 linux_exec；用完清 0。
+ * 不填就维持老行为：单参数 "minios-prog"。 */
+const char *linux_argv[8];
+int linux_argc = 0;
+
+/* ---- v1.29：环境变量 ----
+ * 内核侧环境块（名字/值各存一份，shell export 和 execve 捕获都写这里），
+ * linux_stack_init 布栈时按真 Linux 布局铺成 envp 串数组。
+ * glibc 的 getenv 不走 syscall——它直接读 _start 传进来的 envp，
+ * 所以关键是「栈上 envp 指向真实内容」+ execve 时把父进程的
+ * 环境块接住传下去。 */
+#define ENV_MAX  16
+#define ENV_NAME 64
+#define ENV_VAL  192
+/* 内核无 libc：自带两个最简字符串函数（freestanding） */
+static int env_strncmp(const char *a, const char *b, int n) {
+    for (int i = 0; i < n; i++) {
+        if (a[i] != b[i]) return (unsigned char)a[i] < (unsigned char)b[i] ? -1 : 1;
+        if (!a[i]) return 0;
+    }
+    return 0;
+}
+static void env_strncpy(char *dst, const char *src, int n) {
+    int i = 0;
+    for (; i < n - 1 && src[i]; i++) dst[i] = src[i];
+    dst[i] = 0;
+}
+static struct { char name[ENV_NAME]; char val[ENV_VAL]; } kent[ENV_MAX];
+static int kn = 0;
+
+/* shell export 用：设/改一个变量（name 不带等号） */
+void linux_env_set(const char *name, const char *val) {
+    if (!name || !*name) return;
+    int i;
+    for (i = 0; i < kn; i++)
+        if (env_strncmp(kent[i].name, name, ENV_NAME) == 0) break;
+    if (i == kn) {
+        if (kn >= ENV_MAX) return;               /* 满了就丢，不炸 */
+        kn++;
+    }
+    env_strncpy(kent[i].name, name, ENV_NAME);
+    env_strncpy(kent[i].val, val ? val : "", ENV_VAL);
+}
+const char *linux_env_get(const char *name) {
+    for (int i = 0; i < kn; i++)
+        if (env_strncmp(kent[i].name, name, ENV_NAME) == 0) return kent[i].val;
+    return 0;
+}
+int linux_env_count(void) { return kn; }
+const char *linux_env_name(int i) { return i >= 0 && i < kn ? kent[i].name : 0; }
+const char *linux_env_val(int i)  { return i >= 0 && i < kn ? kent[i].val  : 0; }
+
+/* execve 捕获：把用户态的 argv/envp 串抄进内核（必须在
+ * proc_do_exec 清零用户区【之前】干，晚了就全是零页）。
+ * envp==0 视为继承现状；argv==0 沿用 shell 的 linux_argv。 */
+static char cap_argv[8][64];
+static const char *cap_argv_p[8];
+static int cap_argvn = -1;        /* -1 = 本次 execve 没捕获，沿用 linux_argv */
+
+static void cap_str(char *dst, const char *us, int max) {
+    int i = 0;
+    if (us) { while (i < max - 1 && us[i]) { dst[i] = us[i]; i++; } }
+    dst[i] = 0;
+}
+void linux_exec_capture(const char **uargv, const char **uenvp) {
+    if (uargv) {
+        cap_argvn = 0;
+        for (int i = 0; i < 8 && uargv[i]; i++) {
+            cap_str(cap_argv[i], uargv[i], 64);
+            cap_argv_p[i] = cap_argv[i];
+            cap_argvn++;
+        }
+    }
+    if (uenvp) {
+        kn = 0;                                   /* 真 execve：环境块整个换掉 */
+        for (int i = 0; i < ENV_MAX && uenvp[i]; i++) {
+            char tmp[ENV_NAME + ENV_VAL];
+            cap_str(tmp, uenvp[i], sizeof tmp);
+            char *eq = tmp;
+            while (*eq && *eq != '=') eq++;
+            if (*eq != '=') continue;             /* 没等号的串不收 */
+            *eq = 0;
+            linux_env_set(tmp, eq + 1);
+        }
+    }
+}
+/* proc_do_exec 用完清标记，防止下一次 exec 沿用上一次的捕获 */
+void linux_exec_capture_reset(void) { cap_argvn = -1; }
+
+u64 linux_stack_init(u64 entry, u64 phdr, u32 phnum) {
+    u64 top = LINUX_STACK_TOP;
+
+    /* v1.28：布局重排，修 PAGE FAULT 0x600000。
+       旧版把 argv 字符串和 AT_RANDOM 种子放在 top-48..top，
+       auxv 块却从 rsp 一直铺到 top，种子后半被 AT_EXECFN 项
+       覆盖 → glibc 指针保护字 = argv 指针，exit 时 demangle
+       出野指针跳进全零页。真 Linux 的布局是：字符串（含
+       AT_RANDOM 字节）在栈顶，argc/argv/envp/auxv 块在字符串
+       区【下面】，两者不重叠。这里照做：先量字符串区大小，
+       从 top 向下留出字符串区，拷完字符串紧跟 16 字节种子，
+       auxv 块放种子下面，rsp 指向块底。 */
+    /* v1.29：argv 来源三选一——execve 捕获的 > shell 填的 > 默认名 */
+    const char *prog = "minios-prog";
+    const char *argv_src[8];
+    int argc;
+    if (cap_argvn > 0) {
+        for (int i = 0; i < cap_argvn; i++) argv_src[i] = cap_argv_p[i];
+        argc = cap_argvn;
+        prog = 0;
+    } else if (linux_argc > 0) {
+        for (int i = 0; i < linux_argc; i++) argv_src[i] = linux_argv[i];
+        argc = linux_argc;
+        prog = 0;
+    } else {
+        argv_src[0] = prog;
+        argc = 1;
+    }
+    if (argc < 1) argc = 1;
+
+    /* 量字符串区：各 argv 串 + NUL，各环境串 + NUL，再加 AT_RANDOM 的 16 字节 */
+    u64 strbytes = 16;
+    for (int i = 0; i < argc; i++) {
+        const char *s = argv_src[i];
+        while (*s) { strbytes++; s++; }
+        strbytes++;                      /* NUL */
+    }
+    for (int i = 0; i < kn; i++) {       /* v1.29：环境串 "NAME=VALUE" */
+        strbytes += 2;                   /* '=' + NUL */
+        const char *s = kent[i].name;
+        while (*s) { strbytes++; s++; }
+        s = kent[i].val;
+        while (*s) { strbytes++; s++; }
+    }
+
+    /* 从 top-strbytes 起向上拷 argv 字符串，再拷环境串，紧跟 16 字节种子 */
+    char *cur = (char *)(top - strbytes);
+    u64 argv_ptrs[8];
+    for (int i = 0; i < argc; i++) {
+        const char *src = argv_src[i];
+        argv_ptrs[i] = (u64)cur;
+        while (*src) *cur++ = *src++;
+        *cur++ = 0;
+    }
+    u64 envp_ptrs[ENV_MAX];
+    for (int i = 0; i < kn; i++) {       /* v1.29：环境串真内容 */
+        envp_ptrs[i] = (u64)cur;
+        const char *s = kent[i].name;
+        while (*s) *cur++ = *s++;
+        *cur++ = '=';
+        s = kent[i].val;
+        while (*s) *cur++ = *s++;
+        *cur++ = 0;
+    }
+    u8 *rnd = (u8 *)cur;
+    for (int i = 0; i < 16; i++) rnd[i] = (u8)(0x9E + i * 7);
+    cur += 16;
+    u64 rndp = (u64)rnd;
+
+    /* auxv 键值对（key, value），AT_NULL 结尾 */
+    u64 aux[][2] = {
+        {3, phdr},        /* AT_PHDR   程序头在哪 */
+        {4, 56},          /* AT_PHENT  每项大小 */
+        {5, phnum},       /* AT_PHNUM  几项 */
+        {6, 4096},        /* AT_PAGESZ */
+        {7, linux_interp_base},   /* AT_BASE  ld.so 装在哪（静态为 0，glibc 不看） */
+        {9, linux_prog_entry ? linux_prog_entry : entry},  /* AT_ENTRY 程序入口 */
+        {11, (u64)user_current_uid()}, {12, (u64)user_current_uid()},
+        {13, (u64)user_current_uid()}, {14, (u64)user_current_uid()},  /* uid/euid/gid/egid */
+        {17, 100},        /* AT_CLKTCK 时钟滴答（sysconf 用） */
+        {23, 0},          /* AT_SECURE 非安全模式 */
+        {25, rndp},       /* AT_RANDOM 金丝雀种子 */
+        {31, argv_ptrs[0]},  /* AT_EXECFN 程序名 */
+        {0, 0},           /* AT_NULL   结束 */
+    };
+    int naux = sizeof(aux) / sizeof(aux[0]);
+
+    /* argc + argv[argc+1] + envp[nenv+1] + auxv（v1.25：argc 可变）；
+       v1.28：块底对齐 16，块顶紧贴种子，不再越界到字符串区；
+       v1.29：envp 填真内容（内核环境块 → 栈上字符串区） */
+    u64 need = 8 + (u64)(argc + 1) * 8 + (u64)(kn + 1) * 8 + (u64)naux * 16;
+    /* v1.29 修复：块必须垫在字符串区【下面】。原来 rsp = cur - need
+     * （cur=栈顶），need 远大于 strbytes，auxv 块直接把刚写好的
+     * argv/envp 字符串和 AT_RANDOM 种子盖掉——指针全指向块内垃圾，
+     * getenv 永远 (null)、argv[1] 判型失灵。v1.28 没炸纯属运气：
+     * 金丝雀是垃圾也能用，hello 程序不读 argv。 */
+    u64 rsp = ((u64)cur - (u64)strbytes - need) & ~0xFULL;
+    u64 *p = (u64 *)rsp;
+    *p++ = (u64)argc;         /* argc */
+    for (int i = 0; i < argc; i++) *p++ = argv_ptrs[i];
+    *p++ = 0;                 /* argv 结尾 */
+    for (int i = 0; i < kn; i++) *p++ = envp_ptrs[i];
+    *p++ = 0;                 /* envp 结尾 */
+    for (int i = 0; i < naux; i++) { *p++ = aux[i][0]; *p++ = aux[i][1]; }
+    return rsp;
+}
+
+/* ---- v1.13：glibc 程序一键启动（装载后调用） ----
+ * v1.18：先登记主进程（42 号），brk/mmap 归到它名下。 */
+void linux_exec(u64 entry, u64 brk_start, u64 phdr, u32 phnum) {
+    termios_reset();     /* v1.31：每个程序从默认 cooked 模式开始，
+                          * 上一个程序忘恢复 termios 也不污染下一个 */
+    proc_create_main();
+    /* v1.29：shell 用 sched_hold(1) 包住整条命令防回显插行，但前台
+     * 程序要 fork 子进程——调度器被封着子进程永远排不上队（linux11
+     * 挂死根因）。上 CPU 前解除封锁，回 shell 后 shell 自己会 hold(0)。 */
+    sched_hold_release();
+    linuxabi_set_brk(brk_start);
+    linuxabi_reset_mmap();
+    u64 sp = linux_stack_init(entry, phdr, phnum);
+    enter_user(entry, sp);
+}
+
+/* ---- 翻译官本体：Linux 调用 → MiniOS 服务 ----
+ * 参数就是用户寄存器原样：nr=rax, a1=rdi, a2=rsi, a3=rdx, a4=r10。
+ * frame = 内核栈上的 15 寄存器现场（v1.18：fork 抄它、exec 改写它）。*/
+u64 dbg_last_sysc = 0xFFFFFFFF;   /* v1.14 调试：最近一次 syscall 调用号 */
+
+/* ---- v1.21：socket fd 小表 ----
+ * 网络连接不走 vfs 的 fd 表（那是 MFS 文件的），单独开 4 个槽，
+ * fd 从 100 起，跟文件 fd（0~15）永远不撞。单连接 TCP 内核
+ * 只有一路，槽只是记账：哪个 fd 已经 connect 过。 */
+static int sock_open[4];             /* 0=空 1=占用 */
+static int sock_slot(int fd) {
+    int i = fd - 100;
+    return (i >= 0 && i < 4 && sock_open[i]) ? i : -1;
+}
+/* v1.68：bind 记下的本地端口（大端原样），getsockname 抄回去用 */
+static u16 sock_bind_port[4];
+
+/* ---- v1.69：futex 等待队列 ----
+ * WAIT 的人在这里挂号（uaddr + 任务号），WAKE 按地址点名。
+ * 一表 16 格够用：pthread 场景同时睡的也就一两个。每个任务
+ * 最多挂一次号（挂号/销号都成对出现在 WAIT 的进出路径上）。 */
+#define FUTEX_Q_N 16
+static struct {
+    u64 addr;
+    int slot;
+    int used;
+} futex_q[FUTEX_Q_N];
+
+static void futex_q_add(u64 addr, int slot) {
+    for (int i = 0; i < FUTEX_Q_N; i++) {
+        if (futex_q[i].used && futex_q[i].slot == slot) {
+            futex_q[i].addr = addr;          /* 同任务重复 WAIT：改地址即可 */
+            return;
+        }
+    }
+    for (int i = 0; i < FUTEX_Q_N; i++) {
+        if (!futex_q[i].used) {
+            futex_q[i].used = 1;
+            futex_q[i].addr = addr;
+            futex_q[i].slot = slot;
+            return;
+        }
+    }
+}
+
+static void futex_q_del(int slot) {
+    for (int i = 0; i < FUTEX_Q_N; i++)
+        if (futex_q[i].used && futex_q[i].slot == slot) futex_q[i].used = 0;
+}
+
+/* v1.69：唤醒在 uaddr 上排队的至多 n 个等待者（线程退场清
+ * tid 指针后调，futex WAKE 系统调用也调）。返回唤醒个数。 */
+int futex_wake_addr(u64 uaddr, int n) {
+    int woken = 0;
+    if (n <= 0) n = 1;
+    for (int i = 0; i < FUTEX_Q_N && woken < n; i++) {
+        if (futex_q[i].used && futex_q[i].addr == uaddr) {
+            sched_wake_slot(futex_q[i].slot);
+            futex_q[i].used = 0;
+            woken++;
+        }
+    }
+    return woken;
+}
+
+/* ---- v1.68：eventfd / timerfd 小表 ----
+ * fd 从 120 起（120..139），跟 socket（100-103）、epoll（140-143）
+ * 互不干扰。eventfd 就是个内核计数器：write 把 u64 累加上去，
+ * read 取走并清零——计数器 >0 就是「有货」，线程间通知全靠它。
+ * timerfd 是「到点了的闹钟」：settime 定绝对到期 tick（免加时钟
+ * 钩子，读现成的 sys_ticks），到期次数攒在 pending 里，read 取走。
+ * 周期闹钟每轮到期把 expire 往后挪一个周期；一次性闹钟到期即解除。 */
+#define EVT_BASE 120
+#define EVT_N    20
+static struct {
+    int inuse;
+    int is_timer;        /* 0=eventfd 1=timerfd */
+    u64 count;           /* eventfd：当前计数 */
+    int armed;           /* timerfd：闹钟上着没 */
+    u64 expire;          /* timerfd：绝对到期 tick（sys_ticks 口径） */
+    u64 period;          /* timerfd：周期 tick（0=一次性） */
+    u64 pending;         /* timerfd：攒着的到期次数 */
+} evtfd[EVT_N];
+
+/* 到期的账补齐：poll/epoll/read 前都先过一遍，看 sys_ticks 追上没 */
+static void evtfd_catchup(int i) {
+    if (!evtfd[i].inuse || !evtfd[i].is_timer || !evtfd[i].armed) return;
+    while ((long)(sys_ticks - evtfd[i].expire) >= 0) {
+        evtfd[i].pending++;
+        if (evtfd[i].period) evtfd[i].expire += evtfd[i].period;
+        else { evtfd[i].armed = 0; break; }   /* 一次性：响完就撤 */
+    }
+}
+
+/* ---- v1.68：统一就绪判断（poll/select/epoll 三家共用）----
+ * socket：有数据可收、对方已挂，或监听着且门口有客；
+ * eventfd：计数 >0；timerfd：攒了到期次数；
+ * 其余交给 vfs（管道读端有货或 EOF，非管道读端恒就绪）。 */
+static int fd_ready(int fd) {
+    if (fd >= 100 && fd < 104) {
+        if (!sock_open[fd - 100]) return 0;
+        return tcp_ready() || tcp_accept_pending();
+    }
+    if (fd >= EVT_BASE && fd < EVT_BASE + EVT_N) {
+        int i = fd - EVT_BASE;
+        if (!evtfd[i].inuse) return 0;
+        if (evtfd[i].is_timer) { evtfd_catchup(i); return evtfd[i].pending > 0; }
+        return evtfd[i].count > 0;
+    }
+    return vfs_pipe_ready(fd);
+}
+
+static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) {
+    switch (nr) {
+    case LNX_WRITE:
+        /* v1.68：fd 120-139 是 eventfd/timerfd——write 累加计数器
+           （timerfd 不收 write，回 -EINVAL）。 */
+        if (a1 >= EVT_BASE && a1 < EVT_BASE + EVT_N) {
+            int i = a1 - EVT_BASE;
+            if (!evtfd[i].inuse || evtfd[i].is_timer) return (u64)-22;
+            if (a3 < 8) return (u64)-22;      /* 不够放一个 u64 */
+            u64 v = *(u64 *)a2;
+            if (v == 0) return (u64)-22;      /* Linux 语义：加 0 报 EINVAL */
+            evtfd[i].count += v;
+            return 8;
+        }
+        /* v1.21：fd 100-103 是 socket——write 到网络 = tcp_send。
+           成功按 Linux 语义返回写入字节数。 */
+        if (a1 >= 100 && a1 < 104) {
+            if (sock_slot((int)a1) < 0) return (u64)-9;   /* -EBADF */
+            if (tcp_send((const u8 *)a2, (u32)a3) != 0) return (u64)-1;
+            return a3;
+        }
+        /* write(fd, buf, count)：v1.19 起统一走 vfs——fd 表里
+           0/1/2 是控制台（画屏），其余是 MFS 磁盘文件。
+           没进程档案的裸程序（linux 命令）保留老路。 */
+        if (!proc_cur()) {
+            if (a1 == 1 || a1 == 2) {
+                sched_hold(1);
+                const char *p = (const char *)a2;
+                for (u64 i = 0; i < a3; i++)
+                    console_putc(p[i]);
+                sched_hold(0);
+                return a3;                   /* Linux 语义：返回写入字节数 */
+            }
+            return (u64)-9;                  /* -EBADF：fd 不认识 */
+        }
+        return (u64)vfs_write((int)a1, (const void *)a2, (u32)a3);
+    case LNX_EXIT:
+        /* v1.67：线程的 exit(60) 只退自己（glibc 线程收尾走它），
+         * tid 指针清零唤醒 join 的人；进程档案槽由调度器收尸释放。 */
+        if (proc_cur() && ((struct proc *)proc_cur())->is_thread)
+            proc_thread_exit((int)a1);       /* noreturn */
+        /* exit_group 或主进程/子进程的 exit：老路 */
+        if (proc_cur_is_main()) {
+            proc_kill_threads();             /* v1.67：先把全家线程收掉 */
+            vfs_proc_exit((struct proc *)proc_cur());
+            user_exit_code = (int)a1;
+            return SYSC_EXIT_MAGIC;
+        }
+        proc_child_exit((int)a1);        /* noreturn */
+        return 0;
+    case LNX_EXIT_GROUP:
+        /* exit_group(code)：主进程走「回 shell」老路；子进程变僵尸等
+           wait 来收（v1.18），调度器下个 tick 收尸。
+           v1.19：退场前把 fd 表还掉（MFS 文件记录引用数 -1）。 */
+        if (proc_cur_is_main()) {
+            proc_kill_threads();             /* v1.67：先把全家线程收掉 */
+            vfs_proc_exit((struct proc *)proc_cur());
+            user_exit_code = (int)a1;
+            return SYSC_EXIT_MAGIC;
+        }
+        proc_child_exit((int)a1);        /* noreturn */
+        return 0;
+    case LNX_READ:
+        /* v1.68：fd 120-139 是 eventfd/timerfd——read 取走计数/
+           到期次数（各 8 字节），没货回 -EAGAIN 让程序重试。 */
+        if (a1 >= EVT_BASE && a1 < EVT_BASE + EVT_N) {
+            int i = a1 - EVT_BASE;
+            if (!evtfd[i].inuse) return (u64)-9;
+            if (a3 < 8) return (u64)-22;
+            if (evtfd[i].is_timer) evtfd_catchup(i);
+            u64 v = evtfd[i].is_timer ? evtfd[i].pending : evtfd[i].count;
+            if (v == 0) return (u64)-11;      /* -EAGAIN：还没货 */
+            *(u64 *)a2 = v;
+            if (evtfd[i].is_timer) evtfd[i].pending = 0;
+            else                   evtfd[i].count = 0;
+            return 8;
+        }
+        /* v1.21：fd 100-103 是 socket——read 从网络收 = tcp_recv。
+           >0 收到字节数；0 = 对方关连接（EOF）；-1 超时翻成
+           -EAGAIN(-11)，glibc 的阻塞 read 会自己重试。 */
+        if (a1 >= 100 && a1 < 104) {
+            if (sock_slot((int)a1) < 0) return (u64)-9;
+            int r = tcp_recv((u8 *)a2, (u32)a3, 500);
+            if (r > 0) return (u64)r;
+            if (r == 0) return 0;
+            return (u64)-11;
+        }
+        /* v1.17：read(0) 从键盘读；v1.31 起 termios 接管行为——
+           ICANON（默认）：整行模式，回车结束，退格可改（原 v1.17 行为）；
+           ICANON 关：逐字符直读，收到 1 个就返回（VMIN 简化为 1..n）；
+           ECHO 关：按键不回显（密码场景）；
+           ISIG（默认开）：Ctrl+C(3) 产生 SIGINT 走 v1.30 信号机制，
+           有 handler 挂起待投递并立刻结束本次 read（回边界投递），
+           无 handler 走致命路了断。
+           syscall 进内核时 IF=0（FMASK 清的），键盘中断进不来——
+           先 sti 开中断再轮询队列，返回前 cli 恢复。
+           ↑/↓ 在队列里是 1/2，不是可打印字符，丢弃。 */
+        if (a1 == 0) {
+            u64 n = 0;
+            char *buf = (char *)a2;
+            if (a3 == 0) return 0;
+            int canon = termios_canon();
+            int echo = termios_echo();
+            for (;;) {
+                int c;
+                asm volatile("sti");
+                while ((c = kbd_getchar()) < 0) { }
+                asm volatile("cli");
+                if (c == 1 || c == 2) continue;          /* 方向键，忽略 */
+                if (c == 3 && termios_isig()) {          /* Ctrl+C → SIGINT */
+                    struct proc *p = (struct proc *)proc_cur();
+                    if (p) proc_do_kill((u64)p->pid, 2);
+                    break;      /* 有 handler：回 syscall 边界投递；无：致命 */
+                }
+                if (!canon) {
+                    /* 非规范：不等回车，来一个交一个（VMIN=0/VTIME>0
+                     * 的超时读未实现，按 VMIN=1 处理，文档口径） */
+                    buf[n++] = (char)c;
+                    if (echo) {
+                        sched_hold(1); console_putc((char)c); sched_hold(0);
+                    }
+                    break;
+                }
+                if (c == '\n') {
+                    buf[n++] = '\n';
+                    if (echo) { sched_hold(1); console_putc('\n'); sched_hold(0); }
+                    break;
+                }
+                if (c == '\b' || c == 127) {             /* 退格 */
+                    if (n) {
+                        n--;
+                        if (echo) {
+                            sched_hold(1);
+                            console_putc('\b'); console_putc(' '); console_putc('\b');
+                            sched_hold(0);
+                        }
+                    }
+                    continue;
+                }
+                if (c >= 32 && c < 127 && n < a3) {      /* 可打印字符 */
+                    buf[n++] = (char)c;
+                    if (echo) {
+                        sched_hold(1); console_putc((char)c); sched_hold(0);
+                    }
+                }
+                if (n >= a3) break;                      /* 缓冲满了也返回 */
+            }
+            return n;
+        }
+        /* v1.19：fd 0 之外的读走 vfs（MFS 文件）；裸程序维持 EOF */
+        if (proc_cur())
+            return (u64)vfs_read((int)a1, (void *)a2, (u32)a3);
+        return 0;                            /* 其他 fd：EOF（从简） */
+    case LNX_BRK:
+        /* brk(addr)：addr=0 查询；合法地址就抬堆顶，返回新堆顶；
+           越界失败返回当前堆顶（glibc 靠对比返回值判断成败）。
+           v1.18：堆指针每进程一份。 */
+        {
+            struct proc *p = (struct proc *)proc_cur();
+            if (!p) return (u64)-12;
+            if (a1 == 0) return p->brk_cur;
+            if (a1 < p->brk_min || a1 >= p->brk_max) return p->brk_cur;
+            p->brk_cur = a1;
+            return p->brk_cur;
+        }
+    case LNX_ARCH_PRCTL:
+        /* arch_prctl(code, addr)：glibc 启动时 ARCH_SET_FS 设 TLS 基址。
+           FS/GS 的 base 走 MSR（内核不使用这两个段，随便给程序用）。
+           v1.18：设完同步进进程档案，切进程才不会丢。 */
+        switch (a1) {
+        case ARCH_SET_FS: wrmsr(MSR_FS_BASE, a2); proc_arch_set_fs(a2); return 0;
+        case ARCH_SET_GS: wrmsr(MSR_GS_BASE, a2); return 0;
+        case ARCH_GET_FS: if (a2) *(u64 *)a2 = rdmsr(MSR_FS_BASE); return 0;
+        case ARCH_GET_GS: if (a2) *(u64 *)a2 = rdmsr(MSR_GS_BASE); return 0;
+        default: return (u64)-22;            /* -EINVAL */
+        }
+    case LNX_SET_TID_ADDR:
+        /* v1.18：tid = 自己的 pid（原来是恒定 42） */
+        {
+            struct proc *p = (struct proc *)proc_cur();
+            return p ? (u64)p->pid : 42;
+        }
+    case LNX_SET_ROBUST_LIST:
+        return 0;                            /* 线程登记，单程序用不上，装没事 */
+    case LNX_MPROTECT:
+        return 0;                            /* 改页保护：整段页表权限一样，装没事 */
+    case LNX_PRLIMIT64:
+        /* prlimit64(pid, res, new, old)：只支持查询（new=0）。
+           v1.67 修复：栈上限原来报 8MB——glibc 拿它当线程默认栈
+           大小，pthread_create 一开口就 mmap 8MB，静态程序的 mmap
+           区总共才 1.9MB，必失败（实测 linuxpt 两个线程全没建起来，
+           join 死等）。报 512KB：两个线程栈加 guard 约 1MB，装得下，
+           demo 这种小栈线程绰绰有余。 */
+        if (a4) { *(u64 *)a4 = 512 * 1024; *((u64 *)a4 + 1) = ~0ULL; }
+        return 0;
+    case LNX_MMAP:
+        /* v1.17：真 mmap（匿名映射）。glibc 的 malloc 对大块内存
+           （默认 >128KB）走 mmap——以前返回 -ENOSYS，大块直接失败。
+           MAP_PRIVATE|MAP_ANONYMOUS 从 mmap 区 bump 分配并清零。
+           v1.20：文件映射（fd 有效且非匿名）——ld.so 加载动态库
+           全靠它：先 mmap 整个文件读头，再按段 MAP_FIXED 盖上去。
+           做法从简：分配清零后把文件内容从偏移处读进映射区，
+           效果等同（我们没有页保护，写映射就是写内存）。 */
+        if (a4 & 0x20) {                     /* MAP_ANONYMOUS */
+            return do_mmap(a1, a2);
+        }
+        {
+            u64 fd = frame[7];               /* 第 5 参：用户 r8（fd） */
+            u64 off = frame[6];              /* 第 6 参：用户 r9（文件偏移） */
+            u64 ret = do_mmap(a1, a2);       /* 分配（清零） */
+            if ((long)ret < 0) return ret;
+            if (vfs_pread((int)fd, (void *)ret, (u32)a2, off) < 0)
+                return (u64)-9;              /* -EBADF：读不出来 */
+            /* v1.34：按 prot 上 W^X 锁——PROT_EXEC(4) 的映射只读
+               可执行，其余可写禁执行。ld.so 映射 libc 全靠这。 */
+            vm_user_protect(ret, a2, (int)(a3 & 4), (int)(a3 & 2));
+            return ret;
+        }
+    case LNX_MUNMAP:
+        return 0;                            /* bump 分配不回收，装没事 */
+    case LNX_PREAD:
+        /* pread64(fd, buf, count, offset)：定偏移读，不挪 fd 指针。
+           ld.so 打开 libc.so.6 后靠它按偏移取 ELF 头和段内容。 */
+        return (u64)vfs_pread((int)a1, (void *)a2, (u32)a3, a4);
+    case LNX_MADVISE:
+        return 0;                            /* 内存使用建议：整段页表权限一样，装没事 */
+    case LNX_RT_SIGACTION: {
+        /* v1.30：sigaction(sig, act, oact, sigsetsize)——装用户
+         * handler。glibc 的 struct sigaction 前 4 格：
+         * handler/flags/restorer/mask。x86-64 上 glibc 总是带
+         * SA_RESTORER（内核没有自己的 sigreturn 蹦床），没带的
+         * 用户 handler 报 -EINVAL。SIGKILL/SIGSTOP 不可捕获。 */
+        struct proc *p = (struct proc *)proc_cur();
+        if (!p) return 0;                    /* 裸程序：维持装没事 */
+        if (a1 >= 32 || a1 == 9 || a1 == 19) return (u64)-22;
+        u64 *act = (u64 *)a2, *oact = (u64 *)a3;
+        if (oact) {
+            oact[0] = p->sig_handler[a1];
+            oact[1] = p->sig_flags[a1];
+            oact[2] = p->sig_restorer[a1];
+            oact[3] = p->sig_blocked;
+        }
+        if (act) {
+            u64 h = act[0], fl = act[1], rest = act[2];
+            if (h && h != 1 && !(fl & 0x04000000UL)) return (u64)-22;
+            p->sig_handler[a1] = h;          /* 0=DFL 1=IGN 其他=地址 */
+            p->sig_flags[a1] = fl;
+            p->sig_restorer[a1] = rest;
+        }
+        return 0;
+    }
+    case LNX_RT_SIGPROCMASK: {
+        /* v1.30：sigprocmask(how, set, old, sigsetsize)。SIGKILL/
+         * SIGSTOP 的位强行清掉（不可阻塞）。 */
+        struct proc *p = (struct proc *)proc_cur();
+        if (!p) return 0;
+        u64 *set = (u64 *)a2, *old = (u64 *)a3;
+        if (old) *old = p->sig_blocked;
+        if (set) {
+            u64 v = *set & ~((1UL << 8) | (1UL << 18));   /* 排除 KILL/STOP */
+            if (a1 == 0) p->sig_blocked |= v;             /* SIG_BLOCK */
+            else if (a1 == 1) p->sig_blocked &= ~v;       /* SIG_UNBLOCK */
+            else if (a1 == 2) p->sig_blocked = v;         /* SIG_SETMASK */
+            else return (u64)-22;
+        }
+        return 0;
+    }
+    case LNX_RT_SIGRETURN:
+        /* v1.30：handler 返回后经 glibc restorer 走这里，从信号
+         * 帧恢复全部现场（含阻塞掩码），返回值=被中断时的 rax */
+        return (u64)proc_do_sigreturn(frame);
+    case LNX_FUTEX:
+        /* v1.69：futex 真排队——pthread_join 和争用互斥锁都靠它。
+         * WAIT：值对不上（已被唤醒）按 Linux 语义回 -EAGAIN；对得上
+         * 就在等待队列挂号、挂 BLOCKED 牌睡大觉（v1.69 起不再轮询），
+         * 被 futex_wake_addr 点名（或值自己变了）才醒。WAKE：按地址
+         * 查队列点名叫醒至多 n 个等待者。其余命令（REQUEUE 等）先当
+         * 无事发生。 */
+        {
+            /* v1.67 修复：op 取低 7 位（0-63 是命令编号），PRIVATE(128)/
+             * CLOCK_REALTIME(256) 是高位标志。原来写 ~127 把命令位全
+             * 掩掉、标志位全留下——WAIT_BITSET|CLOCK_REALTIME(0x109)
+             * 掩完还是 0x109，掉进「当 WAKE 办」白返回，glibc 拿到假
+             * 成功在用户态无限空转（实测 linuxpt 卡死在 join）。 */
+            int op = (int)(a2 & 0x7FUL);
+            if (op == 0 || op == 9) {             /* WAIT / WAIT_BITSET */
+                volatile u32 *w = (volatile u32 *)a1;
+                u32 want = (u32)a3;
+                if (*w != want) return (u64)-11;  /* -EAGAIN */
+                int my = sched_cur_task();
+                if (my >= 0) futex_q_add(a1, my);
+                for (;;) {
+                    sched_block("futex");         /* v1.69：挂牌睡大觉 */
+                    asm volatile("sti");
+                    asm volatile("hlt");
+                    struct proc *cp = (struct proc *)proc_cur();
+                    if (cp && cp->pending_sig) {  /* 睡中被信号点名，回边界了断 */
+                        if (my >= 0) futex_q_del(my);
+                        return (u64)-4;           /* -EINTR */
+                    }
+                    if (*w != want) break;        /* 值变了（解锁/退场清 tid） */
+                    /* 假醒——glibc 总是先写值后叫醒，正常到不了这；
+                     * 万一到了就挂回去接着睡 */
+                }
+                if (my >= 0) futex_q_del(my);
+                return 0;
+            }
+            if (op == 1 || op == 10)              /* WAKE / WAKE_BITSET */
+                return (u64)futex_wake_addr(a1, (int)a3);
+            return 0;                             /* REQUEUE 等：先当无事发生 */
+        }
+    case LNX_GETTID:
+        /* v1.67：gettid——线程各回各的真 tid（getpid 仍回组长 pid） */
+        return (u64)(proc_cur() ? ((struct proc *)proc_cur())->pid : 1);
+    case LNX_IOCTL:
+        /* v1.31：termios——tcgetattr/tcsetattr 底层就是
+           ioctl(0, TCGETS/TCSETS, &termios)。只认 stdin 的这两个号，
+           其他 fd/命令维持 -ENOTTY(-25)。 */
+        if (a1 == 0 && (a2 == 0x5401 || a2 == 0x5402))
+            return (u64)termios_ioctl(a2, a3);
+        return (u64)-25;                     /* -ENOTTY：不是终端设备 */
+    case LNX_ACCESS:
+        /* v1.70：真检查——procfs/裸盘/MFS 里查得到就算存在。
+           以前恒回 -2，busybox 开场 access 一把就以为啥都没有。 */
+        return (u64)vfs_access((const char *)a1, (int)a2);
+    case LNX_GETPID:
+        /* v1.18：真 pid（原来是恒定 42） */
+        {
+            struct proc *p = (struct proc *)proc_cur();
+            return p ? (u64)p->pid : 42;
+        }
+    case LNX_GETPPID:
+        /* v1.18：父进程 pid（主进程没有父，报 0） */
+        {
+            struct proc *p = (struct proc *)proc_cur();
+            return p ? (u64)p->parent_pid : 0;
+        }
+    case LNX_GETUID:
+    case LNX_GETGID:
+    case LNX_GETEUID:
+    case LNX_GETEGID:
+        return (u64)user_current_uid();  /* v1.54：报 shell 真实身份，不再写死 */
+    case LNX_GETGROUPS:
+        return 0;                        /* v1.54：没有补充组，busybox id 安心 */
+    case LNX_WRITEV:
+        /* writev(fd, iovec[], count)：逐段输出，返回总字节数 */
+        if (a1 == 1 || a1 == 2) {
+            u64 total = 0;
+            for (u64 i = 0; i < a3; i++) {
+                const u64 *iov = (const u64 *)a2 + i * 2;
+                const char *p = (const char *)iov[0];
+                for (u64 k = 0; k < iov[1]; k++) console_putc(p[k]);
+                total += iov[1];
+            }
+            return total;
+        }
+        return (u64)-9;
+    case LNX_READV:
+        /* v1.40：readv(fd, iov, iovcnt)——musl 的 fread 底下走它
+           （stdio 缓冲 + 用户缓冲两段一起要），没有它 fopen 出来的
+           文件一个字节都读不到，mbedTLS 读 /dev/urandom 就这么栽的。
+           逐段调 vfs_read 拼总数，某段读不满就停（真 readv 同款）。
+           socket 仍走 tcp_recv（只填第一段）。 */
+        if (a1 >= 100 && a1 < 104) {
+            if (sock_slot((int)a1) < 0) return (u64)-9;
+            const u64 *iov0 = (const u64 *)a2;
+            int r = tcp_recv((u8 *)iov0[0], (u32)iov0[1], 500);
+            if (r > 0) return (u64)r;
+            if (r == 0) return 0;
+            return (u64)-11;
+        }
+        {
+            u64 total = 0;
+            for (u64 i = 0; i < a3; i++) {
+                const u64 *iov = (const u64 *)a2 + i * 2;
+                if (!iov[1]) continue;
+                long r = vfs_read((int)a1, (void *)iov[0], (u32)iov[1]);
+                if (r <= 0) break;
+                total += (u64)r;
+                if ((u32)r < iov[1]) break;
+            }
+            return total;
+        }
+    case LNX_UNAME: {
+        /* uname(buf)：glibc 的 utsname 是 6 个 65 字节字段。
+           v1.70 修 bug：buf 是第 1 参（a1），以前写成 a2——
+           busybox uname -a 只打出 "Linux" 就是这么栽的。 */
+        struct { char f[65]; } *u = (void *)a1;
+        static const char *fields[] = {
+            "Linux", "minios", "5.10.0-minios", "#1 MiniOS compat", "x86_64", "(none)"
+        };
+        for (int i = 0; i < 6; i++) {
+            int j = 0;
+            for (; fields[i][j]; j++) u[i].f[j] = fields[i][j];
+            u[i].f[j] = 0;
+        }
+        return 0;
+    }
+    case LNX_GETTIMEOFDAY:
+    case LNX_CLOCK_GETTIME: {
+        /* v1.40：真实墙钟。之前只回「开机以来」的秒数，进程眼里的
+           现在是 1970-01-01，mbedTLS 验证书直接判 BADCERT_FUTURE。
+           CLOCK_REALTIME(0)/gettimeofday 走 CMOS RTC 换算的纪元秒
+           （QEMU 把 CMOS 设成主机 UTC），亚秒部分用 sys_ticks 凑；
+           其他 clockid（MONOTONIC 等）保持开机以来的相对时间。 */
+        u64 wall = rtc_wall_secs();
+        u32 t = sys_ticks;
+        u64 sec, sub;
+        int realtime = (nr == LNX_GETTIMEOFDAY) || a1 == 0;
+        if (realtime) { sec = wall; sub = t % 100; }
+        else          { sec = t / 100; sub = t % 100; }
+        if (nr == LNX_GETTIMEOFDAY) {
+            u64 *tv = (void *)a1;            /* gettimeofday(tv, tz) */
+            tv[0] = sec; tv[1] = sub * 10000;
+        } else {
+            u64 *ts = (void *)a2;            /* clock_gettime(clk, ts)：ts 在第二个参数！ */
+            ts[0] = sec; ts[1] = sub * 10000000UL;
+        }
+        return 0;
+    }
+    case LNX_GETRANDOM: {
+        /* getrandom(buf, len)：没有熵源，用固定种子的 xorshift 凑合
+           （栈金丝雀之类不靠它保命） */
+        u8 *p = (u8 *)a1;
+        u32 s = 0x1234ABCDu ^ sys_ticks;
+        for (u64 k = 0; k < a2; k++) {
+            s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+            p[k] = (u8)s;
+        }
+        return a2;
+    }
+    case LNX_RSEQ:
+        return (u64)-38;                     /* -ENOSYS：glibc 会自己降级 */
+    /* ---- v1.18：进程家族 ----
+     * glibc 的 fork() 在 x86-64 上走 clone(56)，flags 只带
+     * SIGCHLD + 子进程 tid 登记（无 CLONE_VM），照 fork 语义办。 */
+    case LNX_FORK:
+        return (u64)proc_do_fork(frame);
+    case LNX_CLONE:
+        /* v1.67：带 CLONE_VM = pthread_create 的线程路径（共享地址
+         * 空间）；不带 = glibc fork 的老路。clone 第 5 参（tls）
+         * 在用户 r8 = frame[7]，分发函数只带 4 个参数。 */
+        return (u64)proc_do_clone(a1, a2, a3, a4, frame[7], frame);
+    case LNX_WAIT4:
+        /* wait4(pid, status, options, rusage)：阻塞等子进程 */
+        return (u64)proc_do_wait(a1, a2);
+    case LNX_KILL:
+        return (u64)proc_do_kill(a1, a2);
+    case LNX_TGKILL:
+        /* v1.30：tgkill(tgid, tid, sig)——glibc 的 raise() 底下走它。
+         * 单线程模型 tid==tgid==pid，按 kill 办。 */
+        return (u64)proc_do_kill(a1, a3);
+    case LNX_EXECVE:
+        /* v1.29：先把用户态的 argv/envp 串抄进内核——
+           proc_do_exec 会清零整个用户区，晚了就全是零页 */
+        linux_exec_capture((const char **)a2, (const char **)a3);
+        return (u64)proc_do_exec(a1, frame);
+    /* ---- v1.19：文件描述符（open/read/write/lseek/fstat）----
+     * glibc 的 fopen/fclose/fgets/fprintf 底下就是这几个调用。 */
+    case LNX_OPEN:
+        return (u64)vfs_open((const char *)a1, (int)a2);
+    case LNX_OPENAT:
+        /* openat(dirfd, path, flags, mode)：dirfd 只有 AT_FDCWD
+           （或绝对路径）有意义，其余当 AT_FDCWD 办。 */
+        return (u64)vfs_open((const char *)a2, (int)a3);
+    case LNX_CLOSE:
+        /* v1.68：fd 120-139 是 eventfd/timerfd——close 清槽 */
+        if (a1 >= EVT_BASE && a1 < EVT_BASE + EVT_N) {
+            int i = a1 - EVT_BASE;
+            if (!evtfd[i].inuse) return (u64)-9;
+            evtfd[i].inuse = 0;
+            return 0;
+        }
+        /* v1.68：fd 140-143 是 epoll 实例——close 释放实例 */
+        if (a1 >= EPFD_BASE && a1 < EPFD_BASE + EPINST_N) {
+            int i = a1 - EPFD_BASE;
+            if (!epinst[i].inuse) return (u64)-9;
+            epinst[i].inuse = 0;
+            return 0;
+        }
+        /* v1.21：fd 100-103 是 socket——close = 发 FIN 挂电话 + 清槽 */
+        if (a1 >= 100 && a1 < 104) {
+            int s = sock_slot((int)a1);
+            if (s < 0) return (u64)-9;
+            sock_open[s] = 0;
+            sock_bind_port[s] = 0;
+            tcp_close();
+            return 0;
+        }
+        return (u64)vfs_close((int)a1);
+    case LNX_LSEEK:
+        return (u64)vfs_lseek((int)a1, (long)a2, (int)a3);
+    case LNX_FSTAT:
+        return (u64)vfs_fstat((int)a1, (void *)a2);
+    case LNX_NEWFSTATAT:
+        /* fstatat(dirfd, path, buf, flags)：glibc 的 stat() 走这里 */
+        return (u64)vfs_fstatat((int)a1, (const char *)a2, (void *)a3);
+    case LNX_STAT:
+        /* v1.36：stat(path, buf)——musl 直接用 4 号，等价于
+           fstatat(AT_FDCWD, path, buf, 0) */
+        return (u64)vfs_fstatat(AT_FDCWD, (const char *)a1, (void *)a2);
+    /* ---- v1.21：网络四件套 ----
+     * socket → connect → send/recv → close，glibc 程序上网的
+     * 完整链路。内核 TCP 栈是单连接的，socket 表只管记账。 */
+    case LNX_SOCKET:
+        /* socket(domain, type, protocol)：只认 AF_INET(2) +
+           SOCK_STREAM(1)，别的先不支持。 */
+        if (a1 != 2 || a2 != 1) return (u64)-97;    /* -EAFNOSUPPORT */
+        for (int i = 0; i < 4; i++)
+            if (!sock_open[i]) { sock_open[i] = 1; return 100 + i; }
+        return (u64)-24;                            /* -EMFILE：槽满了 */
+    case LNX_CONNECT: {
+        /* connect(fd, sockaddr_in*, len)：地址结构里 sin_port 在
+           偏移 2（大端两字节），sin_addr 在偏移 4（网络序）——
+           tcp_connect 要的正是这种大端存法，照抄不解码。 */
+        if (sock_slot((int)a1) < 0) return (u64)-9;
+        const u8 *sa = (const u8 *)a2;
+        u16 port = (u16)((sa[2] << 8) | sa[3]);
+        u32 ip = ((u32)sa[4] << 24) | ((u32)sa[5] << 16) |
+                 ((u32)sa[6] << 8)  | (u32)sa[7];
+        return (u64)tcp_connect(ip, port);
+    }
+    case LNX_SENDTO:
+        /* sendto(fd, buf, len, flags, addr, addrlen)：glibc 的
+           send() 底下走它，已连接的 TCP 不看后两个参数。 */
+        if (sock_slot((int)a1) < 0) return (u64)-9;
+        if (tcp_send((const u8 *)a2, (u32)a3) != 0) return (u64)-1;
+        return a3;
+    case LNX_RECVFROM:
+        /* recvfrom(fd, buf, len, flags, ...)：glibc 的 recv() 底下
+           走它。超时翻成 -EAGAIN(-11)。 */
+        if (sock_slot((int)a1) < 0) return (u64)-9;
+        {
+            int r = tcp_recv((u8 *)a2, (u32)a3, 500);
+            if (r > 0) return (u64)r;
+            if (r == 0) return 0;                   /* 对方关连接 = EOF */
+            return (u64)-11;
+        }
+    /* ---- v1.68：服务端 socket ----
+     * 单连接 TCP 栈上的最小服务端：bind 记端口、listen 开门、
+     * accept 接客。同一时刻只支持一个监听、一路连接（文档口径）。
+     * accept 成功后连接就挂在同一个 fd 上（单连接栈没有独立的新
+     * fd）——程序拿返回的 fd 直接 recv/send，close 挂断后栈自动
+     * 回 LISTEN 接下一位。 */
+    case LNX_BIND: {
+        /* bind(fd, sockaddr_in*, len)：sin_port 在偏移 2（大端），
+           原样记下；sin_addr 忽略（INADDR_ANY 语义，就守本机）。 */
+        int s = sock_slot((int)a1);
+        if (s < 0) return (u64)-9;
+        const u8 *sa = (const u8 *)a2;
+        sock_bind_port[s] = (u16)((sa[2] << 8) | sa[3]);
+        return 0;
+    }
+    case LNX_LISTEN: {
+        /* listen(fd, backlog)：backlog 装没事，单连接排不上队 */
+        int s = sock_slot((int)a1);
+        if (s < 0) return (u64)-9;
+        return (u64)tcp_listen(sock_bind_port[s]);
+    }
+    case LNX_ACCEPT:
+    case LNX_ACCEPT4: {
+        /* accept(fd, addr*, addrlen*)：等门口的客人握手完。
+           最多等 5 秒，超时回 -EAGAIN 让程序重试（配合 poll 正好）。
+           成功把对方地址抄进 sockaddr_in（可选），返回同一个 fd。 */
+        int s = sock_slot((int)a1);
+        if (s < 0) return (u64)-9;
+        u64 start = sys_ticks;
+        for (;;) {
+            if (tcp_accept(50) == 0) break;      /* 客人进来了 */
+            if (sys_ticks - start >= 500) return (u64)-11;   /* -EAGAIN */
+        }
+        if (a2) {
+            u8 *out = (u8 *)a2;
+            u32 pip = tcp_peer_ip();
+            u16 pport = tcp_peer_port();
+            out[0] = 2; out[1] = 0;              /* AF_INET=2（小端） */
+            out[2] = (u8)(pport >> 8); out[3] = (u8)pport;
+            out[4] = (u8)(pip >> 24); out[5] = (u8)(pip >> 16);
+            out[6] = (u8)(pip >> 8);  out[7] = (u8)pip;
+            if (a3 && *(u32 *)a3 >= 16) *(u32 *)a3 = 16;
+        }
+        return a1;
+    }
+    case LNX_GETSOCKNAME: {
+        /* getsockname(fd, addr*, addrlen*)：报自己绑的端口和网卡 IP */
+        int s = sock_slot((int)a1);
+        if (s < 0) return (u64)-9;
+        if (a2) {
+            u8 *out = (u8 *)a2;
+            u32 mip = net_my_ip();
+            u16 port = sock_bind_port[s];
+            out[0] = 2; out[1] = 0;
+            out[2] = (u8)(port >> 8); out[3] = (u8)port;
+            out[4] = (u8)(mip >> 24); out[5] = (u8)(mip >> 16);
+            out[6] = (u8)(mip >> 8);  out[7] = (u8)mip;
+            if (a3 && *(u32 *)a3 >= 16) *(u32 *)a3 = 16;
+        }
+        return 0;
+    }
+    case LNX_GETPEERNAME: {
+        /* getpeername(fd, addr*, addrlen*)：报对方的地址 */
+        int s = sock_slot((int)a1);
+        if (s < 0) return (u64)-9;
+        if (a2) {
+            u8 *out = (u8 *)a2;
+            u32 pip = tcp_peer_ip();
+            u16 pport = tcp_peer_port();
+            out[0] = 2; out[1] = 0;
+            out[2] = (u8)(pport >> 8); out[3] = (u8)pport;
+            out[4] = (u8)(pip >> 24); out[5] = (u8)(pip >> 16);
+            out[6] = (u8)(pip >> 8);  out[7] = (u8)pip;
+            if (a3 && *(u32 *)a3 >= 16) *(u32 *)a3 = 16;
+        }
+        return 0;
+    }
+    case LNX_SETSOCKOPT:
+        /* setsockopt(...)：SO_REUSEADDR/TCP_NODELAY 之类全装没事 */
+        return 0;
+    case LNX_GETSOCKOPT: {
+        /* getsockopt(fd, lvl, opt, val*, len*)：第 5 参 optlen 指针
+           在用户 r8（frame[7]）。SO_ERROR(4) 要真答 0，其余也填 0
+           ——都答「没问题」。 */
+        if (a4) {
+            *(u32 *)a4 = 0;
+            u64 *lenp = (u64 *)frame[7];
+            if (lenp) *(u32 *)lenp = 4;
+        }
+        return 0;
+    }
+    /* ---- v1.68：poll / select 家族 ----
+     * 三家共用 fd_ready 就绪判断。poll 的 struct pollfd 是 8 字节
+     * {int fd; short events; short revents;}，POLLIN=1、POLLOUT=4、
+     * POLLNVAL=32；本层只报 POLLIN（读就绪），写就绪不判断。
+     * select 的 fd_set 是 1024 位位图（128 字节），读集合里谁就绪
+     * 就把谁的位留下、其余清掉，返回就绪个数。 */
+    case LNX_POLL: {
+        struct { int fd; short events, revents; } *pf = (void *)a1;
+        int nfds = (int)a2, timeout = (int)a3;
+        if (!pf || nfds <= 0) return (u64)-22;
+        u64 start = sys_ticks;
+        u64 want = (timeout > 0) ? (u64)((timeout + 9) / 10) : 0;   /* ms → tick */
+        for (;;) {
+            net_poll();
+            int n = 0;
+            for (int i = 0; i < nfds; i++) {
+                pf[i].revents = 0;
+                if (pf[i].fd < 0) continue;      /* Linux 语义：fd<0 整项忽略 */
+                if (fd_ready(pf[i].fd)) { pf[i].revents = 0x1; n++; }   /* POLLIN */
+            }
+            if (n) return (u64)n;
+            if (timeout == 0) return 0;          /* 只看一眼：没有就没有 */
+            if (timeout > 0 && sys_ticks - start >= want) return 0;
+            asm volatile("sti");
+            asm volatile("hlt");                 /* 等下个 tick 再看 */
+        }
+    }
+    case LNX_SELECT:
+    case LNX_PSELECT6: {
+        /* select(nfds, r, w, e, timeval*) / pselect6(..., timespec*, sigmask*)
+           pselect6 的掩码参数忽略，超时从微秒换纳秒。
+           v1.68 修虫：超时指针是第 5 参（用户 r8 = frame[7]），
+           原来误读第 4 参 exceptfds——exceptfds 传 NULL 就被当成
+           「无限死等」，glibc 的 select 底下走 pselect6，直接卡死。 */
+        int nfds = (int)a1;
+        u8 *rs = (u8 *)a2, *ws = (u8 *)a3;
+        if (nfds > 1024) nfds = 1024;
+        u64 start = sys_ticks, want = 0;
+        u64 *tsp = (u64 *)frame[7];          /* 第 5 参：超时指针 */
+        int infinite = (tsp == 0);
+        if (!infinite) {
+            u64 sec = tsp[0];
+            u64 sub = tsp[1];
+            u64 sub_tick = (nr == LNX_SELECT)
+                ? (sub + 9999) / 10000                       /* 微秒 → tick */
+                : (sub + 9999999) / 10000000;                /* 纳秒 → tick */
+            want = sec * 100 + sub_tick;
+        }
+        for (;;) {
+            net_poll();
+            u8 outr[128];
+            for (int k = 0; k < 128; k++) outr[k] = 0;
+            int n = 0;
+            for (int fd = 0; fd < nfds; fd++) {
+                if (rs && (rs[fd >> 3] & (u8)(1 << (fd & 7)))) {
+                    if (fd_ready(fd)) { outr[fd >> 3] |= (u8)(1 << (fd & 7)); n++; }
+                }
+            }
+            if (n) {
+                if (rs) for (int k = 0; k < 128; k++) rs[k] = outr[k];
+                if (ws) for (int k = 0; k < 128; k++) ws[k] = 0;
+                return (u64)n;
+            }
+            if (!infinite && sys_ticks - start >= want) {
+                if (rs) for (int k = 0; k < 128; k++) rs[k] = 0;
+                if (ws) for (int k = 0; k < 128; k++) ws[k] = 0;
+                return 0;                            /* 超时：一个都没有 */
+            }
+            asm volatile("sti");
+            asm volatile("hlt");
+        }
+    }
+    case LNX_PPOLL: {
+        /* ppoll(fds, nfds, timespec*, sigmask)：poll 的 timespec 版，
+           掩码忽略；timeout=NULL 死等，{0,0} 看一眼就走。 */
+        int nfds = (int)a2;
+        u64 start = sys_ticks, want = 0;
+        int infinite = (a3 == 0);
+        if (!infinite) {
+            u64 sec = *(u64 *)a3;
+            u64 nsec = *(u64 *)(a3 + 8);
+            want = sec * 100 + (nsec + 9999999) / 10000000;
+        }
+        for (;;) {
+            net_poll();
+            int n = 0;
+            struct { int fd; short events, revents; } *pf = (void *)a1;
+            for (int i = 0; i < nfds; i++) {
+                pf[i].revents = 0;
+                if (pf[i].fd < 0) continue;
+                if (fd_ready(pf[i].fd)) { pf[i].revents = 0x1; n++; }
+            }
+            if (n) return (u64)n;
+            if (!infinite && sys_ticks - start >= want) return 0;
+            asm volatile("sti");
+            asm volatile("hlt");
+        }
+    }
+    /* ---- v1.68：eventfd / timerfd ----
+     * 线程间通知（eventfd）和定时唤醒（timerfd）的最小实现，
+     * 读写语义见文件开头 evtfd 表的注释。 */
+    case LNX_EVENTFD:
+    case LNX_EVENTFD2: {
+        /* eventfd(initval, flags) / eventfd2(initval, flags)：
+           领一个计数器 fd（120 起），初值 = initval。flags 装没事
+           ——非阻塞语义天然成立：read 没货就回 -EAGAIN。 */
+        for (int i = 0; i < EVT_N; i++)
+            if (!evtfd[i].inuse) {
+                evtfd[i].inuse = 1;
+                evtfd[i].is_timer = 0;
+                evtfd[i].count = a1;
+                return EVT_BASE + i;
+            }
+        return (u64)-24;                     /* -EMFILE：槽满了 */
+    }
+    case LNX_TIMERFD_CREATE: {
+        /* timerfd_create(clockid, flags)：领一个闹钟 fd，
+           时钟 ID 不挑（都按 sys_ticks 的相对时间办）。 */
+        for (int i = 0; i < EVT_N; i++)
+            if (!evtfd[i].inuse) {
+                evtfd[i].inuse = 1;
+                evtfd[i].is_timer = 1;
+                evtfd[i].armed = 0;
+                evtfd[i].pending = 0;
+                evtfd[i].period = 0;
+                return EVT_BASE + i;
+            }
+        return (u64)-24;
+    }
+    case LNX_TIMERFD_SETTIME: {
+        /* timerfd_settime(fd, flags, new_value, old_value)：
+           new_value 是 struct itimerspec {it_interval; it_value}
+           （两组 timespec，各 {秒, 纳秒}）。it_value 全零 = 撤闹钟；
+           否则定绝对到期 tick。绝对时间(flags=1)不认，按相对办。 */
+        if (a1 < EVT_BASE || a1 >= EVT_BASE + EVT_N) return (u64)-9;
+        int i = a1 - EVT_BASE;
+        if (!evtfd[i].inuse || !evtfd[i].is_timer) return (u64)-9;
+        if (!a3) return (u64)-14;
+        u64 isec = *(u64 *)a3, insec = *(u64 *)(a3 + 8);
+        u64 vsec = *(u64 *)(a3 + 16), vnsec = *(u64 *)(a3 + 24);
+        if (a4) {                            /* old_value：抄剩余时间 */
+            evtfd_catchup(i);
+            u64 rem = (evtfd[i].armed && (long)(evtfd[i].expire - sys_ticks) > 0)
+                    ? evtfd[i].expire - sys_ticks : 0;
+            *(u64 *)a4       = evtfd[i].period / 100;          /* it_interval 秒 */
+            *(u64 *)(a4 + 8) = (evtfd[i].period % 100) * 10000000UL;
+            *(u64 *)(a4 + 16) = rem / 100;                     /* it_value 秒 */
+            *(u64 *)(a4 + 24) = (rem % 100) * 10000000UL;
+        }
+        u64 vticks = vsec * 100 + (vnsec + 9999999) / 10000000;
+        u64 pticks = isec * 100 + (insec + 9999999) / 10000000;
+        if (vticks == 0) {                   /* 撤闹钟 */
+            evtfd[i].armed = 0;
+            evtfd[i].period = 0;
+            return 0;
+        }
+        evtfd[i].expire = sys_ticks + vticks;
+        evtfd[i].period = pticks ? pticks : 1;   /* 周期至少 1 tick 防空转 */
+        evtfd[i].armed = 1;
+        evtfd[i].pending = 0;
+        return 0;
+    }
+    case LNX_TIMERFD_GETTIME: {
+        /* timerfd_gettime(fd, curr)：报周期和剩余时间 */
+        if (a1 < EVT_BASE || a1 >= EVT_BASE + EVT_N) return (u64)-9;
+        int i = a1 - EVT_BASE;
+        if (!evtfd[i].inuse || !evtfd[i].is_timer) return (u64)-9;
+        if (!a2) return (u64)-14;
+        evtfd_catchup(i);
+        u64 rem = (evtfd[i].armed && (long)(evtfd[i].expire - sys_ticks) > 0)
+                ? evtfd[i].expire - sys_ticks : 0;
+        *(u64 *)a2       = evtfd[i].period / 100;
+        *(u64 *)(a2 + 8) = (evtfd[i].period % 100) * 10000000UL;
+        *(u64 *)(a2 + 16) = rem / 100;
+        *(u64 *)(a2 + 24) = (rem % 100) * 10000000UL;
+        return 0;
+    }
+    /* ---- v1.22：管道、睡眠与小零件 ---- */
+    case LNX_PIPE:
+    case LNX_PIPE2:
+        /* pipe(fildes[2])：fildes[0]=读端 fildes[1]=写端。
+           glibc 的 pipe() 底下走 pipe2(fds, 0)，flags=0 时两者一样。 */
+        return (u64)vfs_pipe((int *)a1);
+    case LNX_DUP:
+        /* dup(oldfd)：newfd 传 -1，vfs_dup2 自动找最小空格 */
+        return (u64)vfs_dup2((int)a1, -1);
+    case LNX_DUP2:
+        return (u64)vfs_dup2((int)a1, (int)a2);
+    case LNX_NANOSLEEP:
+    case LNX_CLOCK_NANOSLEEP: {
+        /* nanosleep(req, rem) / clock_nanosleep(clk, flags, req, rem)。
+           只支持相对睡（flags=0），时钟 ID 不挑（都当相对）。
+           req 是 struct timespec {秒, 纳秒}，100 tick = 1 秒。 */
+        u64 flags = (nr == LNX_CLOCK_NANOSLEEP) ? a2 : 0;
+        u64 reqp = (nr == LNX_CLOCK_NANOSLEEP) ? a3 : a1;
+        u64 remp = (nr == LNX_CLOCK_NANOSLEEP) ? a4 : a2;
+        if (flags != 0) return (u64)-22;     /* -EINVAL：绝对睡还没做 */
+        if (!reqp) return (u64)-14;          /* -EFAULT */
+        u64 sec  = *(u64 *)reqp;
+        u64 nsec = *(u64 *)(reqp + 8);
+        u64 want = sec * 100 + (nsec + 9999999) / 10000000;   /* 换算成 tick */
+        u64 start = sys_ticks;
+        while (sys_ticks - start < want) {
+            asm volatile("sti");
+            asm volatile("hlt");
+        }
+        if (remp) { *(u64 *)remp = 0; *(u64 *)(remp + 8) = 0; }
+        return 0;
+    }
+    case LNX_GETCWD: {
+        /* getcwd(buf, size)：v1.70 起报进程自己的 cwd（chdir 可切） */
+        struct proc *p = (struct proc *)proc_cur();
+        const char *cwd = proc_cwd_get(p);
+        u64 len = 0;
+        while (cwd[len]) len++;
+        len++;                               /* 连 NUL 一起算 */
+        if (!a1) return (u64)-14;
+        if (a2 < len) return (u64)-34;       /* -ERANGE */
+        for (u64 i = 0; i < len; i++) ((u8 *)a1)[i] = cwd[i];
+        return len;
+    }
+    case LNX_FCNTL:
+        return 0;                            /* 装没事：glibc 偶尔问一句 */
+    /* ---- v1.25：目录遍历与文件操作 ---- */
+    case LNX_GETDENTS64:
+        /* getdents64(fd, dirp, count)：musl 的 readdir 底下走它 */
+        return (u64)vfs_getdents64((int)a1, (void *)a2, (u32)a3);
+    case LNX_MKDIR:
+        return (u64)vfs_mkdir((const char *)a1);   /* mode 参数装没事 */
+    case LNX_RMDIR:
+        return (u64)vfs_rmdir((const char *)a1);
+    case LNX_UNLINK:
+        return (u64)vfs_unlink((const char *)a1);
+    case LNX_RENAME:
+        return (u64)vfs_rename((const char *)a1, (const char *)a2);
+    /* ---- v1.67：epoll 三件套 ----
+     * 就绪通知：程序把一批 fd 挂到 epoll 实例上，epoll_wait 一次
+     * 问「这堆里谁有货」。就绪判断：socket 走 tcp_ready()（收缓冲
+     * 有数据或对方已挂），管道读端走 vfs_pipe_ready()（有数据或
+     * 已见 EOF），其余 fd 恒就绪。timeout：0=只看一眼就走，
+     * >0=最多等这么多毫秒（100 tick = 1 秒，1 tick = 10ms），
+     * -1=死等。每轮先泵 net_poll() 让网卡收包。 */
+    case LNX_EPOLL_CREATE1:
+        /* epoll_create1(flags)：flags 装没事，找个空实例 */
+        for (int i = 0; i < EPINST_N; i++)
+            if (!epinst[i].inuse) {
+                epinst[i].inuse = 1;
+                for (int j = 0; j < EPEV_N; j++) epinst[i].ev[j].inuse = 0;
+                return EPFD_BASE + i;
+            }
+        return (u64)-24;                     /* -EMFILE：实例满了 */
+    case LNX_EPOLL_CTL: {
+        /* epoll_ctl(epfd, op, fd, event)：ADD(1)/MOD(2)/DEL(3)。
+           event 指针是第 4 参（a4）。glibc 的 struct epoll_event 是
+           packed：events(u32) 在 +0、data(u64) 在 +4，每项 12 字节。 */
+        if (!epfd_ok(a1)) return (u64)-9;    /* -EBADF */
+        struct epinst *inst = &epinst[a1 - EPFD_BASE];
+        int op = (int)a2;
+        int fd = (int)a3;
+        if (op == 1) {                       /* EPOLL_CTL_ADD */
+            for (int j = 0; j < EPEV_N; j++)
+                if (!inst->ev[j].inuse) {
+                    inst->ev[j].inuse = 1;
+                    inst->ev[j].fd = fd;
+                    inst->ev[j].events = a4 ? *(u32 *)a4 : 0;
+                    inst->ev[j].data = a4 ? *(u64 *)(a4 + 4) : 0;
+                    return 0;
+                }
+            return (u64)-12;                 /* -ENOMEM：项满了 */
+        }
+        if (op == 2) {                       /* EPOLL_CTL_MOD */
+            for (int j = 0; j < EPEV_N; j++)
+                if (inst->ev[j].inuse && inst->ev[j].fd == fd) {
+                    inst->ev[j].events = a4 ? *(u32 *)a4 : 0;
+                    inst->ev[j].data = a4 ? *(u64 *)(a4 + 4) : 0;
+                    return 0;
+                }
+            return (u64)-2;                  /* -ENOENT：没挂过这个 fd */
+        }
+        if (op == 3) {                       /* EPOLL_CTL_DEL */
+            for (int j = 0; j < EPEV_N; j++)
+                if (inst->ev[j].inuse && inst->ev[j].fd == fd) {
+                    inst->ev[j].inuse = 0;
+                    return 0;
+                }
+            return (u64)-2;
+        }
+        return (u64)-22;                     /* -EINVAL */
+    }
+    case LNX_EPOLL_WAIT:
+    case LNX_EPOLL_PWAIT: {
+        /* epoll_wait(epfd, events, maxevents, timeout)
+           epoll_pwait(epfd, events, maxevents, timeout, sigmask)
+           pwait 的掩码参数忽略，照 wait 办。就绪就按注册顺序
+           填 events 数组（events 原样回注册掩码，data 原样回
+           注册值），返回就绪个数。 */
+        if (!epfd_ok(a1)) return (u64)-9;
+        struct epinst *inst = &epinst[a1 - EPFD_BASE];
+        u8 *evout = (u8 *)a2;
+        int maxev = (int)a3;
+        int timeout = (int)a4;
+        if (!evout || maxev <= 0) return (u64)-22;
+        u64 start = sys_ticks;
+        u64 want = (timeout > 0) ? (u64)((timeout + 9) / 10) : 0;   /* ms → tick */
+        for (;;) {
+            net_poll();
+            int n = 0;
+            for (int j = 0; j < EPEV_N && n < maxev; j++) {
+                if (!inst->ev[j].inuse) continue;
+                int fd = inst->ev[j].fd;
+                int ready = fd_ready(fd);    /* v1.68：三家共用统一判断 */
+                if (!ready) continue;
+                *(u32 *)(evout + n * 12) = inst->ev[j].events;
+                *(u64 *)(evout + n * 12 + 4) = inst->ev[j].data;
+                n++;
+            }
+            if (n) return (u64)n;
+            if (timeout == 0) return 0;      /* 只看一眼：没有就没有 */
+            if (timeout > 0 && sys_ticks - start >= want) return 0;
+            asm volatile("sti");
+            asm volatile("hlt");             /* 等下个 tick 再看 */
+        }
+    }
+    /* ---- v1.40：XHGOS 专属 DNS 后门（500 号）----
+     * musl 静态程序不跑 glibc 的 nsswitch，域名解析没有常规路径
+     * 可走。给自带 BIO 的程序（tls_test 等）开个直通口：
+     * xhg_resolve(name) → net_dns()，成功返回主机序 u32 IP
+     * （a.b.c.d = a<<24|b<<16|c<<8|d，和 connect 用的格式一致），
+     * 失败返回负数。 */
+    case 500: {
+        if (net_dns((const char *)a1) != 0) return (u64)-1;
+        return (u64)net_dns_ip();
+    }
+    /* ---- v1.43：XHGOS 专属 TLS 后门（501 号）----
+     * 用户态程序把整个 HTTP 请求打包进 struct xhg_https 交给内核：
+     * 内核做 DNS + TLS 1.3 握手 + 加密收发，把 HTTP 状态码、响应
+     * 长度和响应原文写回来。AI 命令靠它甩掉 mbedTLS（瘦身 + 全栈
+     * 自研闭环）。错误码映射：内核 TLS13_E_* 减 100（-101 TCP、
+     * -102 解析、-107 DNS……），保证恒为负、不与 HTTP 状态码混淆。
+     * struct xhg_https 布局（u64 槽位）：
+     *   +0 host 指针, +8 port, +16 req 指针, +24 req_len,
+     *   +32 resp 指针, +40 resp_max, +44 resp_len 出参, +48 status 出参 */
+    case 501: {
+        const u64 *st = (const u64 *)a1;
+        const char *host = (const char *)st[0];
+        u16 tport = (u16)st[1];
+        const char *treq = (const char *)st[2];
+        u32 treqlen = (u32)st[3];
+        u8 *tresp = (u8 *)st[4];
+        u32 trespmax = (u32)st[5];
+        if (!host || !treq || !tresp || !trespmax) return (u64)-14;
+        u32 trlen = 0;
+        int tstatus = 0;
+        int trc = tls13_http(host, tport, treq, treqlen,
+                             tresp, trespmax, &trlen, &tstatus);
+        if (trc != 0) return (u64)(trc - 100);
+        u32 *out32 = (u32 *)&st[5];
+        out32[1] = trlen;                    /* resp_len（+44） */
+        *(u32 *)&st[6] = (u32)tstatus;       /* status（+48） */
+        return 0;
+    }
+    /* ---- v1.70：兼容层四档冲刺——小调用全家桶 ---- */
+    case LNX_LSTAT:
+        /* lstat(path, buf)：busybox ls 靠它点文件类型（strace 实锤
+           一次 ls 调 6 发）。/proc/self/fd/N 这类链接按普通文件报，
+           busybox 不挑这个刺。 */
+        return (u64)vfs_fstatat(AT_FDCWD, (const char *)a1, (void *)a2);
+    case LNX_PWRITE64:
+        /* pwrite64(fd, buf, n, off)：定偏移写，不挪 fd 指针 */
+        return (u64)vfs_pwrite((int)a1, (const void *)a2, (u32)a3, a4);
+    case LNX_SENDFILE: {
+        /* sendfile(out_fd, in_fd, offset*, count)：busybox 的 cat/cp
+           快车道（strace 实锤 cat 一发 40 号）。out 允许 1/2 控制台
+           或 MFS fd；in 走 vfs_pread/vfs_read。offset 非 NULL 用它
+           当读偏移（不动 in 的指针），否则顺着 in 往后读。 */
+        static u8 sfbounce[4096];
+        u64 done = 0;
+        while (done < a4) {
+            u32 chunk = (a4 - done) > 4096 ? 4096 : (u32)(a4 - done);
+            long r;
+            if (a3) r = vfs_pread((int)a2, sfbounce, chunk, *(u64 *)a3 + done);
+            else    r = vfs_read((int)a2, sfbounce, chunk);
+            if (r <= 0) break;
+            long w = vfs_write((int)a1, sfbounce, (u32)r);
+            if (w <= 0) break;
+            done += (u64)w;
+            if ((u32)r < chunk) break;
+        }
+        if (a3) *(u64 *)a3 += done;
+        return (u64)done;
+    }
+    case LNX_CHDIR:
+        /* chdir(path)：vfs_chdir 拼绝对路径、验目录、落账 */
+        return (u64)vfs_chdir((const char *)a1);
+    case LNX_READLINK:
+    case LNX_READLINKAT: {
+        /* readlink(path, buf, sz)：/proc/self/fd/N 和 /proc/<pid>/fd/N
+           报十进制 fd 号（真 Linux 同款，busybox ls -l 靠它标链接）；
+           别的路径没有符号链接，回 -EINVAL。readlinkat 的 dirfd 忽略。 */
+        const char *rp = (nr == LNX_READLINK) ? (const char *)a1 : (const char *)a2;
+        char *rb = (nr == LNX_READLINK) ? (char *)a2 : (char *)a3;
+        u64 rsz = (nr == LNX_READLINK) ? a3 : a4;
+        int node = procfs_node(rp);
+        if (node < 16 || (node % 16) < 5) return (u64)-22;
+        int fd = node % 16 - 5;
+        char tmp[8];
+        int n = 0;
+        if (fd == 0) tmp[n++] = '0';
+        else {
+            char d[8]; int m = 0;
+            while (fd) { d[m++] = (char)('0' + fd % 10); fd /= 10; }
+            while (m) tmp[n++] = d[--m];
+        }
+        if ((u64)n > rsz) n = (int)rsz;      /* readlink 截断不报错 */
+        for (int i = 0; i < n; i++) rb[i] = tmp[i];
+        return (u64)n;
+    }
+    case LNX_SYMLINK:
+        /* symlink(target, linkpath)：MFS 没有符号链接，明说 ENOSYS */
+        return (u64)-38;
+    case LNX_CHMOD:
+    case LNX_FCHMODAT: {
+        /* chmod(path, mode)：MFS 没有权限位，存在性校验后装成功 */
+        const char *cp = (nr == LNX_CHMOD) ? (const char *)a1 : (const char *)a2;
+        return (u64)vfs_access(cp, 0);       /* 在就 0，不在 -2 */
+    }
+    case LNX_FCHMOD:
+        return 0;                            /* fd 是打开过的，装没事 */
+    case LNX_GETRUSAGE: {
+        /* getrusage(who, usage)：账本清零（教学内核没有 CPU 计量），
+           bash/glibc 拿到全零不再挑刺。x86-64 的 rusage 共 144 字节。 */
+        u8 *r = (u8 *)a2;
+        for (int i = 0; i < 144; i++) r[i] = 0;
+        return 0;
+    }
+    case LNX_SYSINFO: {
+        /* sysinfo(info)：busybox free/ps 开场问内存。布局（x86-64）：
+           +0 uptime | +32 totalram | +40 freeram | +80 procs(u16)
+           | +104 mem_unit(u32)，共 112 字节。mem_stats 单位 KB。 */
+        u8 *si = (u8 *)a1;                   /* v1.70 修 bug：info 是第 1 参（a1），以前写成 a2——同 uname 那个坑 */
+        for (int i = 0; i < 112; i++) si[i] = 0;
+        u32 total = 0, used = 0, free_ = 0;
+        mem_stats(&total, &used, &free_);
+        *(u64 *)(si + 0) = (u64)(sys_ticks / 100);
+        *(u64 *)(si + 32) = (u64)total * 1024;
+        *(u64 *)(si + 40) = (u64)free_ * 1024;
+        *(u16 *)(si + 80) = 1;
+        *(u32 *)(si + 104) = 1;              /* mem_unit = 1 字节 */
+        return 0;
+    }
+    case LNX_SIGALTSTACK:
+        return 0;                            /* 装没事：信号栈帧我们不管 */
+    case LNX_EPOLL_CREATE:
+        /* epoll_create(size)：size 参数 Linux 早就忽略，同 create1 */
+        for (int i = 0; i < EPINST_N; i++)
+            if (!epinst[i].inuse) {
+                epinst[i].inuse = 1;
+                for (int j = 0; j < EPEV_N; j++) epinst[i].ev[j].inuse = 0;
+                return EPFD_BASE + i;
+            }
+        return (u64)-24;
+    case LNX_FACCESSAT:
+        /* faccessat(dirfd, path, mode, flags)：dirfd/flags 忽略 */
+        return (u64)vfs_access((const char *)a2, (int)a3);
+    case LNX_DUP3:
+        /* dup3(oldfd, newfd, flags)：flags 装没事，其余同 dup2 */
+        return (u64)vfs_dup2((int)a1, (int)a2);
+    case LNX_MREMAP: {
+        /* mremap(old, old_sz, new_sz, flags)：缩或不变回原址；扩容 =
+           mmap 新区 + 搬旧内容（MREMAP_MAYMOVE 本来就允许搬家）。 */
+        if (a3 <= a2) return a1;
+        u64 nm = do_mmap(0, a3);
+        if ((long)nm < 0) return nm;
+        u8 *d = (u8 *)nm;
+        u8 *s = (u8 *)a1;
+        for (u64 i = 0; i < a2; i++) d[i] = s[i];
+        return nm;
+    }
+    default:
+        return (u64)-38;                     /* -ENOSYS：还没这功能 */
+    }
+}
+
+/* 对外入口：先翻译，返回前查一遍信号（v1.18 信号边界）。
+ * 致命信号在这里了断进程：主进程回 shell（exit 魔数），
+ * 子进程变僵尸不返回。 */
+u64 sysc_log[256];
+int sysc_log_i;
+u64 linux_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) {
+    dbg_last_sysc = nr;
+    int li = sysc_log_i++ & 255;         /* 调试：环形记录调用号 */
+    sysc_log[li] = nr;
+    u64 ret = syscall_dispatch(nr, a1, a2, a3, a4, frame);
+    /* v1.30：信号边界——先投用户 handler（可能改写现场直接进
+     * handler），再查致命（老路，可能返回 EXIT 魔数回 shell） */
+    return proc_signal_boundary(frame, ret);
+}
