@@ -1,4 +1,116 @@
+## v1.85–v1.87 M6b GUI 冲关：GTK setuid 拦截消失、DISPLAY 门过、/dev/null 补齐（2026-12-08 日班，未发布）
+- **v1.85/v1.86 uid 四口统一**：GTK 启动即查 euid==uid && egid==gid，不一致拒绝初始化（"This process is currently running setuid or setgid. Refusing to initialize GTK+"）。内核 getuid/geteuid/getgid/getegid 四个 syscall 统一返回 user_current_uid()，auxv 四项同值、AT_SECURE=0，[uid] 调用镜像到 COM1 串口（-serial file: 落盘防滚屏丢行）。e13 实测：setuid 拦截消失。
+- **e13/e14 判读（M6b GUI 路径）**：回归段 `ffx --version` 照旧 exit 0（桩库替换零回归）；GUI 段 DISPLAY 检查过后 glib 走到 gspawn——`do_posix_spawn: assertion failed: (read_null != -1)` → Bail out → abort → 内核 PAGE FAULT at 0。破案：glib 2.78.4 gspawn.c `safe_open("/dev/null", O_RDONLY|O_CLOEXEC)` 后 `g_assert(read_null != -1)`——**内核没有 /dev/null**。
+- **v1.87 /dev/null 设备**（vfs.c 六处）：F_NULL 类型；vfs_open 认领 "/dev/null"（读=EOF、写=黑洞、lseek 恒 0、fstat 字符设备）。测试前置：shell 里 `export DISPLAY=:0`（v1.29 起 shell 支持，glibc getenv 直读；XOpenDisplay 桩直通 /dev/fb0 不连 socket，设 DISPLAY 无副作用）。
+- **测试脚本**：os/test_m6b_exe13.py（e13：回归+GUI 判读）、test_m6b_exe14.py（e14：export DISPLAY 后重跑）。
+- **状态**：v1.87 本地构建完成待上机验收；GUI 下一堵点预计在 gspawn 子进程路径（posix_spawn→clone CLONE_VM）或字体/fontconfig。
+
+## v1.79–v1.84 山⑥火狐本体动态链接跑通：firefox-bin --version 里程碑（2026-12-08 凌晨～清晨监督接手轮完成并实测验收，未发布）
+- **里程碑（M6a 达成）**：动态链接的 firefox-bin（Firefox 115.9.1lesr，ESR）在 XHG OS 上完成 ld.so 全量重链接 → XPCOM 胶水装载 → 进 main → 打印 `Mozilla Firefox 115.9.1lesr` → `app exited, code 0` 干净退出（截图 e7_030s/e7_040s 核验）。这是第一个在自研内核上跑起来的真火狐。
+- **v1.79/v1.80（凌晨班）**：ffstore 表驱动装仓（/ffx/ 主程序+ld.so+依赖库进 disk3）、PIE/ET_DYN 装载路径准备。
+- **v1.81**：ata3 多扇区读加速 + ff_lib_fallback（库找不到先查 /ffx/ 表）+ ffx 命令真 argv（argv[0]=/ffx/firefox-bin，默认参数 --version）。
+- **v1.82 + v1.83 exe 路径账本修复**：firefox 启动即 readlink("/proc/self/exe") 定位应用目录，旧实现把 exe_path 写进 proc_cur() 后被 linux_exec → proc_create_main 的清账一行抹掉（写早了）——新增 proc_pending_exe 全局账本，proc_create_main 清账后落 pending 账（一次性）。实测 `[ex] readlink /proc/self/exe -> /ffx/firefox-bin`，"Couldn't find the application directory" 彻底消失。
+- **v1.83b + v1.83c fd 三层扩容**：XPCOMGlueLoad 装 libsmime3.so 时 EMFILE——逐层排查：每进程 fd 表 NOFILE 16→256（kernel.h）、procfs 节点编码 pid*32→pid*128（fd 节点 kind 从 32 起）、全局文件池 NFILE 24→512（vfs.c，真瓶颈：火狐装库持有句柄打满 24 槽全局表）。实测 EMFILE 消失，libsmime3.so 及后续库全部装上。
+- **v1.84 HOME 环境变量**：下一堵点 "Could not determine HOME directory" exit 1——ffx 命令启动前 `linux_env_set("HOME","/ffx")`（用户 export 过则不覆盖）。实测过 profile 检查，--version 完整走通。
+- **测试脚本**：os/test_m6a_exe3~7.py（v3=exe 定位、v4=pending 账本、v5=NOFILE、v6=NFILE 512、v7=HOME，e7_ 前缀截图）。判读要点：ffx 输出在打字后 6~8 秒，看 004s~016s 早期帧；心跳 5 秒一行刷屏。
+- **状态**：本地构建+实测完成；v1.82–v1.84 源码已推 GitHub wip 分支（08e5e4c）；main/标签/Release 仍按铁律等用户说「发布」。离「开网页」还差 M6b（X11 符号桩：libxul 105 + gdk-3 187 个 X 符号）与字体缺口（仅 emoji 无正文 ttf）；LNX_GETRANDOM(318) 是固定种子 xorshift，TLS/HTTPS 阶段前须补真熵。
+
+## v1.78 musl 常规 UDP socket 路径打通：getaddrinfo 不再依赖 500 号后门（2026-12-07 午后巡查轮完成并实测验收，未发布）
+- **里程碑**：musl-gcc 静态编译的 udns_test（`app/udns_test.c`，getaddrinfo("example.com") → 打印 IP，烧 142000 扇区）在 XHG OS 上实测输出 `udns: example.com = 104.20.23.154`——musl 常规 UDP DNS 解析路径全通，**不再依赖 xhg_resolve 500 号后门**（截图 udns_v178_r2_crop.png 核验）。
+- **双根因**：①`LNX_SOCKET` 只认 AF_INET+SOCK_STREAM，SOCK_DGRAM 直接回 -EAFNOSUPPORT(-97)，musl getaddrinfo 第一步 socket() 即死；②修掉①后仍 rc=-3（EAI_AGAIN）——**musl `res_msend` 收 DNS 回包走 recvmsg（不是 recvfrom）**，而 LNX_RECVMSG 对 socket 一律走 tcp_recv → UDP socket 上等 500 tick 回 -EAGAIN → musl 收到负数放弃。破案链：抓包（filter-dump）证明查询已发出（0.0.0.0:40000→10.0.2.3:53 id=21ac）、slirp 回包成功（flags=8180）但没进程序；裸 socket/sendto/poll/recvfrom 打点程序（udns_step.c，烧 145000）全通（socket→100、sendto→37、poll→1、recvfrom→61、from 10.0.2.3:53）→ 锁定 recvmsg。
+- **修复（linuxabi.c + net.c + kernel.h）**：①net.c 新增 `net_udp_send_to`（包装 udp_send，与 net_dns 同款广播 MAC 路径），UDP 收包分支末尾接 `sock_udp_deliver` 分发钩子；②LNX_SOCKET 放行 AF_INET+低 8 位 type 1/2（UDP 协议号只认 0/17）；③UDP socket 表按端口分号（sport/rd/wr/connected/dip/dport/rip/rport/rlen/buf，UDP_RING_N=8、UDP_PKT_MAX=1024），`sock_udp_deliver` 按 dport 匹配槽位入环；④LNX_SENDTO UDP 按地址发（第 5 参取 frame[7]）、LNX_BIND 记端口、LNX_CONNECT UDP 只记对端、LNX_CLOSE 清槽、fd_ready UDP 看环/fd_ready_write UDP 恒可写、write() 到 UDP 需 connected；⑤**recvmsg 修复**：新增 `udp_sock_recv_core`（net_poll 循环+查环+抄源 sockaddr_in+超时 -11），LNX_RECVFROM 的 UDP 块与 LNX_RECVMSG 的 UDP 分支（sock_type==2）统一改调它；msghdr 布局 +0 msg_name/+8 msg_namelen/+16 msg_iov/+24 msg_iovlen。musl 源码已核实（/tmp/res_msend.c，git.musl-libc.org）：socket(AF_INET,SOCK_DGRAM|CLOEXEC|NONBLOCK)→bind(0)→sendto→poll→recvmsg，且 memcmp 核对回包源地址。
+- **编译要点**：dispatch 只有 a1-a4，第 5/6 参按既有约定取 frame[7]/frame[6]；`s64` 不存在改用 `i64`（kernel.h:11）。
+- **build.sh**：内核长到 205560 字节超 v1.74 软上限 0x3B000，按惯例提到 **0x3C000**（仍在段表 0x3CFFF/硬能力 0x3D000 内；尾 LBA 411 < 封印 440）。
+- **回归**：regress_v1741.py 21 步 ALL DONE（TCP 路径被本轮改动触碰，整体验收通过）。
+- **测试脚本**：os/test_udns_v178.py（正式验收）、test_udns_cap.py（带 filter-dump 抓包）、test_udns_step.py（打点）；测试前置：QEMU shell 内 `mwrite /etc/resolv.conf nameserver 10.0.2.3`。
+- **状态**：本地构建+实测完成，未推 GitHub（铁律：等用户说「发布」）。
+
+## v1.77 山⑤增量：links 经 TCP/IP 抓真网页渲染上屏（2026-12-07 上午巡查轮完成并实测验收，未发布）
+- **里程碑**：links 2.29 图形版从「渲染本地 file:// 页面」升级到「网络抓取 HTTP 页面」——`links -g http://10.0.2.2:8000/` 经 slirp（e1000）发出真实 HTTP GET，宿主裸 TCP 记录器收到完整请求（`GET / HTTP/1.1`、`User-Agent: Links (2.29; Linux 5.10.0-minios x86_64; GNU C 13.3; fb)`），返回的网页在 XHG OS 帧缓冲上图形渲染成功（蓝底白字标题正文+地址栏+OK 状态栏，截图 fix_v4_run1/run2 核验，两次运行稳定复现）。
+- **根因（v4 决定性实验锁定）**：poll/select 家族此前只报读就绪（注释自认「写就绪不判断」），socket 的就绪判断复用 tcp_ready()（纯读语义：rcv_len>0 或 remote_fin）——连接刚建立时收缓冲空，fd_ready 恒 0，**socket 永远不报「可写」**。links 是「select 等可写才发请求」的程序：write_select 永远不触发 → 请求发不出 → 宿主见连接零数据 → 超时 retry_connection → 第二次连接同样死法（v4 修复前：两次 CONN 零数据 + 状态栏 "Request sent"——该状态在注册写回调后立即设置，不代表数据已发出）。linux7（glibc）能通是因为 connect 后直接 write，不走 select 等可写。
+- **修复（三文件）**：①tcp.c 新增 tcp_writable()（ts==TS_ESTABLISHED 且 !remote_fin）；②kernel.h 加声明；③linuxabi.c 新增 fd_ready_write()（socket 走 tcp_writable，其余 fd 保守恒可写），LNX_POLL/LNX_PPOLL 按 events 位分读写报就绪（POLLIN=0x1/POLLOUT=0x4，revents 改 |=），LNX_SELECT/PSELECT6 写集合真判断（outw 位图，就绪才置位）。
+- **回归**：regress_v1741.py 21 步 ALL DONE；抽查 f_poll（empty poll=0、poll=1 revents=1、select=1、read hi）、f_evt（efd/tfd 全过 exit 9）、f_sch（wait4+futex exit 42）、f_echo（sys-10~16 全 ok）四张截图全过，写就绪改动无回归。
+- **基线确认**：内核 TCP 栈在无 icount+128M+e1000 配置下 linux7 全链路通（此前 v1.74.1 回归清单无 linux7，网络栈在该配置下首次复测）。
+- **新 bug 记录（未修）**：救援模式 `clear`+`boot` 后卡 "trying normal boot..."（冷启动正常，仅救援路径坏，diag_e1000.py 实锤）。→ **当日午后巡查轮已修复，见下方「救援 boot 卡死修复」。**
+- **公网直连里程碑（同属 v1.77，2026-12-07 午间巡查轮完成并实测验收）**：`links -g http://34.223.124.45/`（neverssl.com，纯 HTTP）**不经任何 DNS、直连公网 IP 抓回真网页**并在帧缓冲渲染成功——NeverSSL 完整页面（标题/正文/超链接蓝色高亮/顶部地址栏/底部 OK 状态栏，截图 wan_run1/run2 两次核验稳定）。slirp 把访客 TCP 经宿主网络转发到真实互联网，内核 TCP 栈吃下了真实公网路径（真实 RTT、公网服务器行为），从「宿主网关玩具」升级到「公网直连」。诚实口径：仍是绕过 DNS 的 IP 直连，抓域名还差 UDP/DNS（备选 xhg_resolve 500 号后门）。
+- **域名抓页里程碑（同属 v1.77，2026-12-07 午后巡查轮完成并实测验收）**：links 源码加 getaddrinfo shim（dns.c，`-DXHG_RESOLVE_BACKDOOR` 编译开关）：数字 IPv4 走 inet_pton 直过、IPv6 字面量/AF_INET6 hints 回 EAI_NONAME（保住 numeric_ipv6_address 路径）、其余域名 `syscall(500)` 走内核 net_dns；内核返回主机序 u32（a<<24|b<<16|c<<8|d），小端机 `__builtin_bswap32` 转网络序 sin_addr.s_addr（字节序经 net.c net_ping/net_dns 打包代码亲自核实）。实测：①neverssl.com——links 自报 `dns: neverssl.com is 34.223.124.45`（解析正确），本次出口防火墙（Fortinet 网关）回 504 页并完整渲染（环境侧插曲，非内核问题，IP 直连同站此前 200）；②example.com——完整页面（标题栏 Example Domain+正文+OK 状态栏）渲染上屏，wan_dns_run1/run2 两次核验稳定，域名→DNS→TCP→HTTP→渲染全链路闭环。内核零改动（仅 links 用户态+重烧镜像），回归 21 步 ALL DONE。诚实口径：解析走内核 500 号后门（net_dns），非 musl 常规 UDP socket 路径。脚本 os/test_links_wan_dns.py（TURL 环境变量换 URL）；dns.c 改动在 /tmp 沙箱源码（备份 dns.c.bak），配方注释待补进 build-links-gfx.sh。
+- **心跳穿透修复（同属 v1.77，2026-12-07 午间巡查轮完成并实测验收）**：首版按「/dev/fb0 open 静音、本进程最后一个 fb fd 关闭解除」实现，实测 links 画面上心跳黑条仍在（uptime 120s 后持续）。真根因：links 图形模式抓页时 fork 子进程（fb_after_fork 在子进程里 close(fb_handle)），fb 的 `struct file` 记录父子共享同一指针，子进程关掉后扫**自己的** fd 表当然没有别的 F_FB → 误解除静音，而 mmap 映射仍有效父进程照常渲染。修复：F_FB 改走**引用计数**——vfs_proc_fork 拷 fd 时 refcnt++、vfs_dup2 分身 refcnt++、vfs_close 与 vfs_proc_exit 各 refcnt--，**归零才 hb_set_quiet(0) 并回收记录**（顺带修掉旧版 close 不还记录的池泄漏）。实测：links 抓页 60s/150s（越过此前 120–240s 故障窗口）截图均无心跳黑条、网页照常渲染；edit 编辑器开合与静音不受影响（edit 直管 hb_quiet，不走 fb 路径）。
+- **救援 boot 卡死修复（同属 v1.77，2026-12-07 午后巡查轮完成并实测验收）**：根因——救援路径 `boot_rescue`（stage2.asm 479 行起）设 0x5828 旗后回 `s2_vbe_done`，**跳过了** stage2 正常路径的「内核清零+拷到物理 64MB（KASLR 坑位）+ FILL_KPT 挂 PD[32..34] 细页表」整段（stage2.asm 340-440 行）；救援台 `cmd_boot` 却直接 `jmp 0x4000000`——v1.71 KASLR 后该虚拟地址在救援环境只落到 PD[32] 的恒等 2MB 大页（物理 64MB），那里从未拷入内核镜像，取指落空必卡死；冷启动正常是因为正常路径 stage2 先搬家再跳。修复（boot/rescue.c cmd_boot 重写）：改「销账+硬复位」——stat_load 成功则账本 fail_count 与原因码清零并 stat_save，然后 `outb(0x64,0xFE)` 硬复位走 stage2 正常引导（内核健康开机自己销账，体检不过自动回救援台，语义闭环），不再裸跳。实测（os/test_rescue_boot.py）：预置账本 fail_count=1 → 10 秒倒计时按 R 进救援台（rescue_menu.png）→ 敲 `boot` → 45 秒直达图形桌面（rescue_boot1/boot2.png，时钟走动，两次稳定）。验账：内核健康开机销账（kernel.c 写 LBA 450 fail_count=0）实测落盘正常——原轮读回 fail_count=1 未复现，原样复刻两轮+分阶段验账一轮（救援 clear 运行中读盘=0、桌面后=0、退出后=0）均通过，初判原轮为一次性读账异常；机制（stage2 记「尝试中」账 fail_count=1 → 内核健康销账=0）三处同址 LBA 450 确认一致。回归 21 步 ALL DONE（镜像重建后整体验收）。
+- **离公网的差距**：10.0.2.2 是 slirp 宿主网关，非公网；抓公网域名还差 UDP/DNS（musl gethostbyname 走 UDP 53，内核暂无 UDP 栈；内核有 xhg_resolve 500 号后门可作备选路径）。
+- **状态**：本地构建+实测完成，未推 GitHub（铁律：等用户说「发布」）。
+
 # XHG OS 版本详细记录（2026-12-02 v1.35.1 起更名，此前原名 MiniOS；按版本倒查）
+
+## v1.76 山⑤火狐本体：links 2.29 图形模式跑上 XHG OS 帧缓冲（2026-12-07 上午完成并实测验收，未发布）
+- **里程碑**：静态链接的 **links 2.29 图形版**（4,777,168 字节 → 扇区 132000）在 XHG OS 上以 fb 驱动跑通图形模式——`links -g file:///t.html` 实测渲染出 #204080 蓝底、白色 XHG OS 标题与正文、顶部 file:/// 地址栏、底部 OK 状态栏，无崩溃稳定运行。这是第一个在自研内核帧缓冲上跑起来的第三方图形浏览器。
+- **内核三处修复（LNX_IOCTL fb 分支，linuxabi.c）**：①VSCREENINFO/FSCREENINFO 结构体指针错写 `(void*)a2`（那是命令号），改 `(void*)a3`；②FSCREENINFO 的 xpanstep/ypanstep/ywrapstep u32→u16（对照宿主 /usr/include/linux/fb.h 定宽）；③**静态程序 mmap 区扩容**——老区 0x200000~0x3F0000 仅 1.9MB，links 的 malloc 大块（musl mallocng 全走 mmap）顶死后 libpng 解内嵌字体报 `IDAT: insufficient memory` 崩溃（signal 6）。静态 mmap 区挪 0x1000000~0x1FF0000（15MB，显存映射区下方空地），brk 用量远够不着 16MB 无冲突。
+- **fbtest 验收命令**：glibc_fbtest 程序（785600 字节 → 扇区 130000）经 /dev/fb0 画蓝绿渐变+白框+红条，readback 采样点全过，`fbtest: ALL OK` exit 42；shell.c 命令+Tab 补全注册。
+- **links 构建配方**（app/build-links-gfx.sh，沙箱重置后可照注释重建）：zlib-1.3.1 + libpng-1.6.43（`CC="musl-gcc -static"` 完全静态）装 /tmp/ffx/sys；gpm 桩（Gpm_Open 恒 -1）编 libgpm.a；musl 不带 linux/fb.h，从宿主拷内核 UAPI 头。文本版备份 app/links.text.static。kernel.h LINUX_PROGLINKS_LBA 改 132000（4.78MB 装不进 74000~81000 老窝），镜像长到 ~72MB。
+- **实测（QEMU -m 128M）**：内核 edit 编辑器造 /t.html → `links -g file:///t.html` 图形渲染上屏（截图核验），无 libpng 报错、无 signal 6，links 进程存活。
+- **回归**：regress_v1741.py 21 步 ALL DONE 无回归。
+- **状态**：本地构建+实测完成，未推 GitHub（铁律：等用户说「发布」）。已知现象：内核心跳打印会叠在 links 画面上（console 与 fb 共用屏幕）；/t.html 内容系两次 edit 追加所致重复，非渲染 bug。
+- **离真火狐的差距**（诚实口径）：links≠Firefox。Firefox 需要的 GTK/GLib/DBus/多线程全套尚未移植，山⑤目前战果是「图形浏览器」而非「火狐」；下一步候选见 goal.md。
+
+## v1.75 山③火狐地基：robust futex / inotify / memfd（2026-12-07 凌晨完成并实测验收，未发布）
+- **火狐远征山③**：补齐 Firefox 最低依赖清单里的三块硬 syscall 地基，新增 `linuxff` 验收命令（glibc_ff 静态 glibc 程序 924KB → 扇区 126000，退出码 42）。
+- **robust futex 真实现**：PTHREAD_MUTEX_ROBUST 场景下，持锁线程 pthread_exit 退场时由内核代清算，主线程 FUTEX_WAIT 醒来拿到 **EOWNERDEAD(130)**，pthread_mutex_consistent 后重锁回 0。此前 futex 只有普通等待/唤醒，glibc 的 robust mutex 链表没人接。
+- **inotify 三件套**：inotify_init1 / inotify_add_watch / inotify_rm_watch 真实现（fd 表挂 inotify 节点，watch 可加可删）。
+- **memfd_create + ftruncate + mmap 共享映射**：新增 memfd_create 真实现；vm_user_remap_phys 支持匿名 memfd 物理页共享映射——ftruncate 扩页后 write "MEMFD-OK"，MAP_SHARED 映射读同串、映射侧改字节 fd 侧 lseek/read 回读一致，共享语义验证通过。
+- **调用号核对教训**：动手前查权威表发现原计划号段被占，memfd_create 实际走 **294 号**，全部对齐 x86-64 真实调用号。教训：调用号必须先查 asm/unistd_64.h，不能按记忆报号。
+- **实测（QEMU -m 128M）**：linuxff 三次全过——[1] robust futex 子线程带锁退场、主线程得 EOWNERDEAD 后 consistent 重锁成功；[2] inotify init/add/rm 全对；[3] memfd 共享映射双向验证 ok；`ff done` + `app exited, code 42`。前两段输出因程序 <1 秒跑完滚出截图视野，由退出码 42 与「未卡死」逻辑闭环背书：任何一段失败即 return 1，退出码不会是 42；内核若没做 robust 清算，主线程会卡死在 futex_wait 出不了结果。
+- **回归**：regress_v1741.py 全套 25 项 ALL DONE 无回归（抽查 f_sch/f_v17/f_sys/f_m 截图确认 code 42/73/42/0）。
+- **执行认知两则**：静态 glibc `ftruncate` 走 77 号（strace 按号解码）；glibc 每个子线程 clone 后自己调 set_robust_list(273)，内核 SET_ROBUST_LIST 按 proc_cur() 登记即可接住。
+- **状态**：本地构建+实测完成，未推 GitHub（火狐真跑通才允许直接发布；本轮是山③地基非火狐跑通）。
+- **山④ widget 地基（同属 v1.75，2026-12-07 凌晨完成并实测验收）**：在 fbdev 图形栈（山①）与火狐 syscall 地基（山③）之上，搭出用户态 widget 层地基，新增 `linuxwg` 验收命令（glibc_wg 动态 glibc 程序 789800 字节 → 扇区 128000，退出码 42）。
+  - **内核 502 号扩展 op2/op3**（linuxabi.c）：op2=读键（非阻塞 kbd_getchar，无键返回 -1）；op3=鼠标轮询（mouse_poll 取 delta+按键，struct {s16 dx,dy; u8 btn,pad}）。键盘鼠标两条输入路径从此对用户态图形程序可用。
+  - **app/wgx.h**：用户态 widget 层单头文件——表面管理（malloc 全屏帧 + wgx_present 整块上屏）、2D 图元（pixel/fill/rect/line/circle）、ASCII 8x8 文字（wgx_char/text/text_bg，scale 放大）、窗口（标题栏+边框+红关闭钮）、键盘鼠标事件接口。
+  - **app/wgx_font.h**：DejaVu Sans Mono 渲染 0x20-0x7E 共 95 字 × 8 字节点阵（PIL 管线生成，自检 A/a/0 合格）。
+  - **app/glibc_wg.c 桌面 demo**：深蓝渐变桌面 + 两个真窗口（打字机 + 事件监视器）+ 鼠标十字光标 + 光标闪烁；打字进窗口 1（enter=clear / bksp=del），ESC 退出。
+  - **三处注册**：build.sh glibc_wg 块（128000 扇区）、kernel.h `LINUX_PROGWG_LBA 128000`、shell.c `linuxwg` 命令 + Tab 补全 + help。
+  - **实测（QEMU -m 128M，两轮）**：窗口/标题栏/文字/事件监视/十字光标全部上屏；受控打字 "wg ok" 正确落在窗口 1（"hello widget!wg ok"，key:107='k'）；ESC 退出 `app exited, code 42` + shell 提示符回归（811 frames / 811 presents 无掉帧）。已知现象：`wg: surface 1920x1080 ready` 打印出现在 app 退出后的 console 上（console 与 widget 共用屏幕，正常）；QEMU sendkey 无法注入鼠标位移，鼠标路径内核侧逻辑与桌面共用，风险低。
+  - **回归**：25 项 ALL DONE 无失败（f_boot 干净开机直达桌面、f_sch code 42、f_v17 code 73、f_m code 0 抽查通过）。
+
+## v1.74.1 引导悬案破案：销账自毁镜像（2026-12-07 凌晨修复，通宵攻坚阶段发布版）
+- **引导悬案真凶（已实证）**：`kernel/kernel.c` 开机销账写 **LBA 398**（v1.73 前旧账本位），v1.73 起账本已挪 LBA 450。v1.73 内核 386 扇区（尾 LBA 395），写 398 落在镜像后空档无害；v1.74 内核长到 201444 字节=394 扇区（LBA 9~402），**LBA 398 落进镜像体内**——每次健康开机销账，把软盘上自己的镜像踩 4 字节，下次开机 stage2 体检必挂（expect=0x12cadef got=0x12c000a），永久进救援模式。
+- 一案解释三怪：①引导失败非内核 bug（内核至少成功跑过一次才会销账）；②wait4 FAIL 是救援 shell 打字的假回归；③救援台 info 的 expect=0 是「尝试中」账的残留状态。
+- **修复**：销账 `ata_write_sectors(398,...)` → **450**，注释写明根因；stage2.asm/rescue.c 过时注释同步。**教训：账本位置三处同改（kernel.c 销账、stage2.asm 体检、rescue.c 救援台），内核扇区数逼近账本 LBA 时必须全局搜账本号。**
+- **回归全绿（regress_v1741.py，QEMU 实测 -m 128M）**：干净开机直达桌面不再进救援；linuxsch（child exit 0x700、futex woken、code 42，与 v1.73 基线一致）、pt/ep/l4/l1/l2/run3/poll/evt/sys（16 项 ok）/ls/ls|count/echo 重定向写读删/del 后 read no such file/linuxtfd/linuxv17（ALL v173 done, code 73）/linuxm/linux6/linux14 全部通过，共 25 项。
+
+## v1.74 通宵攻坚：图形基础 + 内存加强 + 性能基准（2026-12-07 凌晨完成并实测验收）
+- **山①图形基础——fbdev 用户态帧缓冲**：新增 XHG 扩展 **502 号系统调用**（gfx_dev_info 查分辨率/行距 + gfx_blit 用户帧整块上屏，gfx.c v1.74 后端）；新增 `gdemo` 验收命令（动态 glibc 程序，用户态画渐变/彩条/圆环上屏，退出码 21）。
+- **山②内存管理加强**：mmap 真 Linux 语义修复——**文件映射偏移必须页对齐**（linuxabi.c 根因修复）；新增 `memtest` 验收命令（匿名 mmap/文件映射/malloc 大块 + realloc(mremap)，全过退出码 42）。
+- **性能基准 `bench`**（动态 glibc，给以后优化留尺子）：getpid 76190 ops/s、memcpy 825.8 MB/s、fork 30.3 次/s、pthread 48.8 次/s、malloc 4266667 ops/s。
+- 新程序落盘扇区：bench 120000、gdemo 122000、memtest 124000（kernel.h 与 build.sh 同步）。
+- 状态：随 v1.74.1 走通宵攻坚阶段发布（前四座山验收全绿，2026-12-07 阶段发布授权）。
+
+## v1.73 系统调用对齐真 Linux：373 号全覆盖（2026-12-06 完成并实测验收）
+- **调用号修正**：gettimeofday 31→96；timerfd 三兄弟 253/254/255→283/286/287（create/settime/gettime），全部对齐 x86-64 真实调用号（权威表 asm/unistd_64.h）。
+- **373 号全覆盖口径**：0~372 每个调用号归四档之一——真功能 / 装成功（返回 0 不干活）/ 返回 -EPERM / 返回 -ENOSYS，glibc 任意戳不再撞「号不存在」。
+- **封印线迁移**（内核长胖让路）：页表区 0x3A000-0x3C000→0x3D000-0x3F000；封印 LBA 396→440、开机账本 398→450、app3 400→460；内核装载上限 0x39400→0x3D000。r61-deploy/build.sh 的 app3 seek 同步 460。kernel.bin 197348 字节，余约 15KB。
+- **新增 linux17 验收命令**（shell + tab 补全）：glibc_v173 程序 31 项断言全 PASS，覆盖 prlimit64/statfs/fstatfs/socketpair/preadv/sched_getaffinity 等，退出码 73。
+- **七处修复**：①timerfd 一次性闹钟 period 误置 1（v1.68 起老 bug，响完不撤钟每 tick 重排）；②statfs/fstatfs 缓冲区指针取错参数（往路径字符串上写 120 字节）；③prlimit64 不分资源（RLIMIT_STACK 报 512KB 供 glibc pthread 默认栈，其余报无限）；④socketpair 两端未对调（写 sv[0] 读 sv[1] 用法不通）；⑤preadv 测试期望漏空格；⑥sched_getaffinity 期望未按 glibc 包装返回 0；⑦CHECK 宏双重求值（带副作用断言打印 PASS 却悄悄计 fail）。
+- **实测**：linux17 31 项全绿（ALL v173 done，code 73）；linuxtfd/linuxevt 全对；全套回归 21 步全过（含 linuxm、linux6 动态 glibc、linux14 dlopen）。
+- **状态**：已发布（2026-12-06，用户说「发布」）。
+
+## v1.72 动态 glibc 系统级运行时：动态库装进系统镜像（2026-12-06 完成并实测验收）
+- **五块动态库整块落盘**：build.sh 把系统 libm.so.6（约 953KB）、libgcc_s.so.1（约 183KB）、libpthread.so.0、libdl.so.2、librt.so.1（glibc 2.39 起均为 14KB 小桩）原样 dd 进主盘裸扇区 109000/111000/113000/113100/113200（107000 段 glibc_sys 尾约 108535、壁纸尾 100130，109000 起干净）；libm 动态验收程序 glibc_math → 116000。
+- **vfs.c 按库名认领（libtab）**：动态库散在 /lib/x86_64-linux-gnu、/lib64 等目录，与其穷举「目录 × 库名」，不如按文件名认领——open 的路径在 /lib/ 或 /lib64/ 下、文件名命中 libtab（含 ld-linux-x86-64.so.2、libc.so.6），就落到对应裸盘扇区。ld.so 的默认搜索路径、LD_LIBRARY_PATH 甚至 ld.so.cache 全都天然成立，任何 /lib 下的路径都能找到库，无需 cache 文件。rawfile_lookup 改造为 rawfile_lba（返回 LBA，0 为安全哨兵），open/stat 两条路同步切换。
+- **shell.c 新增 linuxm 命令**：加载 DT_NEEDED 同时带 libc.so.6 + libm.so.6 的动态 ELF，验「库搜索路径找齐多库」；kernel.h 新增 RAW_LIB*_LBA 与 LINUX_PROGMATH_LBA 常量（与 build.sh 扇区号一一对应，两处同步改）。
+- **验收全绿（QEMU 实测，-m 128M）**：linuxm——interp /lib64/ld-linux-x86-64.so.2，ld.so 经搜索路径找齐 libc+libm，sqrt(144)=12.0、pow(1.5,10)=57.6650、fmod(17,5)=2.0，exit 0；linux6——纯动态 glibc 程序 malloc+snprintf 正常 exit 0；linux14——dlopen 运行时插件加载/调用/dlclose/坏路径返回 NULL 且 dlerror 正确。全套回归 20 项通过（linuxsch/linuxpt/linuxep/linux4/linux/linux2/run3/linuxpoll/linuxevt/linuxsys/ls/ls|count/echo 重定向写读删）。
+- **测试基建两处修复（虚惊破案）**：①v172 系列测试脚本误用 -m 32M，而 v1.71 起 KASLR 窗口在 64~128MB，32M 内存下内核必跑飞，连拍误判为「开机崩溃」；全部改 -m 128M 后桌面正常。②qmon.py 打字键表缺 `>` `<`（重定向验收假失败），补 shift-dot/shift-comma。
+- **状态**：已发布（2026-12-06，用户说「发布」）。
+
+## v1.71 内存与文件系统大扩容：52MB 用户区 + MFS 搬第二块盘（2026-12-06 完成并实测验收）
+- **用户区整块 52MB（0x200000~0x3600000）**：brk_max 抬到 0x35F0000，glibc 栈顶挪到 0x35FF000（用户区最顶，堆不再被 2MB 缺口卡腰）；elf.c USER_TOP 同步放开，大程序装载口子打开。
+- **内核搬家到 64MB（KLINK 0x1000000→0x4000000）**：内核细页表 PD[8..10]→PD[32..34]（PT 物理页 0x3A000/3B000/3C000），内核栈顶 0x4504000，BSS 红线 0x4500000；KASLR 区间 P∈[0x4000000, 0x7AF8000]（build.sh + stage2.asm）。
+- **执行中修正原方案两处（否则 brk 撞内核堆缺口 #PF）**：
+  1. 内核堆搬家：HEAP_BASE 0x610000→0x3E00000（pd[31]，KASLR 下限正下方，大小 0x1F0000 不变）；
+  2. 主空间影子页表搬家：SBASE_MAIN 0x605000→0x3FF0000（内核堆区顶 pd[31]，supervisor 专属；旧址已划进用户区会被 brk 踩）。
+- **vm.c 用户细页表扩容**：26 张 UPT 搬到 0x100000（低 2MB 恒等大页，内核专属），UPT_COUNT=26 铺满 0x200000~0x3600000；user_pt_for 主空间按 (va>>21)-1 现查；子进程 CHILD_PT_BASE→0x3600000（pd[27]）、USER_COPY_BASE→0x3700000（副本 4MB 至 0x3B00000）。
+- **MFS 搬第二块盘（disk2.img，40MB）**：ata→ata2 全替换，MFS_LBA 2048、MFS_BLOCKS 63000（31.5MB）、MFS_INODES 512（原 96）、位图 16 扇区、bm_cache[8000]；主盘 8192~16394 空出；post_disk 改读 disk2 验魔数。
+- **fork 三重故障破案修复（本版最深的虫）**：用户区扩容后 build_child_cr3 仍只建 4MB 副本映射（v1.70 时代用户区就 4MB），子进程继承父的用户栈指针（~0x35fec60），child_trampoline 的 push rax 一写就踩进没映射的 pd[26]→#PF→#DF→三重故障复位进救援。抓现场新招：QEMU `-d int,cpu_reset -D` 日志（救援界面会吃掉 panic 画面，截屏连拍抓不到）。修复：①子进程补 pd[3..25] 照抄父的细页表（恒等共享，动态程序父子共用 libc，页表各抄一份改权限互不干扰）；②pd[26] 照抄后把栈 15 页（0x35F0000~0x35FF000）换成私有副本（物理 0x3B00000 起，父子栈各自长）；③子页目录补挂 pd[28]/pd[29] 恒等大页（vm 系函数在子空间要摸 0x3B10000 起的子页表）。vm.c user_pt_for 子进程分支支持 pd[3..26]、vm_user_reset 子进程分支重置共享区但不动私有栈。
+- **验收（QEMU 全速实测，-m 128M）**：linux4 全流程（fork→子进程干活→exit 7 被 wait 收到；exec /bin/hello 跑通 glibc printf；SIGKILL 正确回收）；linuxpt（threads done counter=10000，exit 42）；busybox ls/cat（MFS 跨重启持久化顺带验证：新开机 ls / 见上次写入的 hello171.txt）；regress_v161 全套 15 项全绿（mem 内核堆 2031616 字节、run3/linux/linux2、art1、桌面）。内核 197,348 字节，__bss_end=0x409ADC0<0x4500000。
+- **状态**：已发布（2026-12-06，用户说「发布」）。
 
 ## v1.70 兼容层四档冲刺：17 个新调用 + procfs + busybox 静态版跑通（2026-12-06 完成并实测验收）
 - **系统调用 86 → 103 个**：新增 lstat/pwrite64/chdir/readlink/symlink/chmod/fchmod/getrusage/sysinfo/epoll_create/mremap/sendfile/sigaltstack/readlinkat 等 17 个调用（linuxabi.c v1.70 段）。

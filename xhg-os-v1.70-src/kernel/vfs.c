@@ -20,13 +20,33 @@
 #include "kernel.h"
 #include <stdarg.h>
 
-#define NFILE 24                /* 全局文件池大小 */
+#define NFILE 512               /* 全局文件池大小（v1.83：24 不够火狐 XPCOM 持有的库句柄，EMFILE） */
 #define F_CONSOLE 1
 #define F_MFS     2
 #define F_RAW     3             /* v1.20：裸盘大文件（ld.so / libc.so.6，整块放扇区里） */
 #define F_PIPE    4             /* v1.22：管道（读端/写端两条记录共用一个缓冲） */
 #define F_URANDOM 5             /* v1.40：/dev/urandom（内核 PRNG 供熵，musl 程序读熵源走它） */
 #define F_PROC    6             /* v1.70：procfs 伪文件（/proc/...，内容内核现生成） */
+#define F_MEMFD   7             /* v1.75：memfd 匿名内存文件（火狐 WebRender shm 路径） */
+#define F_INOTI   8             /* v1.75：inotify 监听 fd（GLib GFileMonitor 敲门砖） */
+#define F_FB      9             /* v1.76：/dev/fb0 帧缓冲设备（links 图形模式直连 fbdev） */
+#define F_NULL    10            /* v1.87：/dev/null——读=EOF，写=丢掉。GLib gspawn
+                                   开它垫 stdin（gspawn.c safe_open("/dev/null")
+                                   后 g_assert(read_null != -1)，e14 实测缺它直接
+                                   assertion failed → abort → 火狐 GUI 秒死 */
+
+/* ---- v1.75：memfd 内存池 ----
+ * 真内核 memfd 背后是 shmem，跨进程共享靠页缓存。这里从物理
+ * 0x7B00000 起划 4MB 专用池：KASLR 窗口顶在 0x7AF8000，128MB
+ * 内存顶 0x8000000 之前这段谁都没用——正好给 memfd 安家。
+ * stage2 已把前 1GB 铺成 2MB 恒等大页，内核直接解引池地址；
+ * 用户态共享映射由 vm_user_remap_phys 把用户页的 PTE 指到池
+ * 物理页（USER|RW），fd 读写和 mmap 读写看到的是同一份字节。
+ * 池按 bump 分配不回收（教学内核，demo 量级够用），单个上限 1MB。 */
+#define MEMFD_POOL   0x7B00000ULL
+#define MEMFD_POOL_END 0x7F00000ULL
+#define MEMFD_MAXSZ  0x100000ULL   /* 单个 1MB */
+static u64 memfd_pool_cur = MEMFD_POOL;
 
 /* ============================================================
  * v1.70 — procfs 伪文件系统
@@ -148,22 +168,25 @@ int procfs_node(const char *path) {
     else if (str_eq(comp, "version")) return PF_VERSION;
     else return -1;
 
-    if (!*rest) return pid * 16 + 0;             /* /proc/<pid>/ 本身 */
-    if (str_eq(rest, "cmdline")) return pid * 16 + 1;
-    if (str_eq(rest, "stat"))    return pid * 16 + 2;
-    if (str_eq(rest, "status"))  return pid * 16 + 3;
-    if (str_eq(rest, "fd"))      return pid * 16 + 4;
+    if (!*rest) return pid * 128 + 0;            /* /proc/<pid>/ 本身 */
+    if (str_eq(rest, "cmdline")) return pid * 128 + 1;
+    if (str_eq(rest, "stat"))    return pid * 128 + 2;
+    if (str_eq(rest, "status"))  return pid * 128 + 3;
+    if (str_eq(rest, "fd"))      return pid * 128 + 4;
+    if (str_eq(rest, "exe"))     return pid * 128 + 16;   /* v1.82：readlink 用 */
     if (rest[0] == 'f' && rest[1] == 'd' && rest[2] == '/') {
         int fd;
-        if (pf_str2u(rest + 3, &fd) && fd >= 0 && fd < 11)
-            return pid * 16 + 5 + fd;
+        /* v1.83：编码 pid*32 时 fd 节点只够 0~10，NOFILE 扩到 256 后
+           改 pid*128、fd 节点从 kind 32 起（fd 0~95）。 */
+        if (pf_str2u(rest + 3, &fd) && fd >= 0 && fd < 96)
+            return pid * 128 + 32 + fd;
     }
     return -1;
 }
 
 int procfs_is_dir(int node) {
-    return node == PF_ROOT || (node >= 16 && (node % 16) == 0) ||
-           (node >= 16 && (node % 16) == 4);
+    return node == PF_ROOT || (node >= 32 && (node % 128) == 0) ||
+           (node >= 32 && (node % 128) == 4);
 }
 
 /* 静态/动态文件节点内容生成（返回长度） */
@@ -198,8 +221,8 @@ u32 procfs_fill(int node, char *buf, u32 cap) {
         return (u32)snprintf_mini(buf, cap,
             "XHG OS version 5.10.0-minios (build @2026)\n");
 
-    if (node >= 16) {
-        int pid = node / 16, kind = node % 16;
+    if (node >= 32) {
+        int pid = node / 128, kind = node % 128;
         if (kind == 1) {                         /* cmdline：argv 按 NUL 连排 */
             u32 n = 0;
             if (linux_argc > 0) {
@@ -241,7 +264,7 @@ u32 procfs_fill(int node, char *buf, u32 cap) {
 /* 目录逐项读：*poff 当槽位号推进，返回 1=取到，0=读完 */
 int procfs_getdents(int node, u32 *poff, char *out_name, int *out_type) {
     static const char *root_names[] = { "cpuinfo", "meminfo", "uptime", "version" };
-    static const char *pid_names[]  = { "cmdline", "stat", "status", "fd" };
+    static const char *pid_names[]  = { "cmdline", "stat", "status", "fd", "exe" };
     if (node == PF_ROOT) {
         u32 slot = *poff;
         if (slot < 4) {
@@ -263,11 +286,11 @@ int procfs_getdents(int node, u32 *poff, char *out_name, int *out_type) {
         (*poff)++;
         return 1;
     }
-    if (node >= 16) {
-        int kind = node % 16, pid = node / 16;
+    if (node >= 32) {
+        int kind = node % 128, pid = node / 128;
         if (kind == 0) {                         /* <pid>/ 子项 */
             u32 slot = *poff;
-            if (slot >= 4) return 0;
+            if (slot >= 5) return 0;
             int i = 0;
             for (; pid_names[slot][i]; i++) out_name[i] = pid_names[slot][i];
             out_name[i] = 0;
@@ -335,6 +358,25 @@ static const struct rawfile rawtab[] = {
 };
 #define NRAW (int)(sizeof(rawtab) / sizeof(rawtab[0]))
 
+/* ---- v1.72：系统级 glibc 运行时——按库名认领 ----
+ * 动态库散在 /lib/x86_64-linux-gnu、/lib64 等目录，ld.so 按自己的
+ * 搜索路径逐个试完整路径（默认目录 → LD_LIBRARY_PATH → cache）。
+ * 与其穷举「目录 × 库名」，不如按文件名认领：只要 open 的路径在
+ * /lib/ 或 /lib64/ 下、文件名命中下表，就落到对应裸盘扇区。
+ * 这样 ld.so 的默认搜索路径、LD_LIBRARY_PATH 甚至 ld.so.cache
+ * 全都天然成立——任何 /lib 下的路径都能找到库，无需 cache 文件。 */
+struct libfile { const char *name; u32 lba; };
+static const struct libfile libtab[] = {
+    { "ld-linux-x86-64.so.2", RAW_LD_LBA },
+    { "libc.so.6",            RAW_LIBC_LBA },
+    { "libm.so.6",            RAW_LIBM_LBA },
+    { "libgcc_s.so.1",        RAW_LIBGCC_LBA },
+    { "libpthread.so.0",      RAW_LIBPTHREAD_LBA },
+    { "libdl.so.2",           RAW_LIBDL_LBA },
+    { "librt.so.1",           RAW_LIBRT_LBA },
+};
+#define NLIB (int)(sizeof(libtab) / sizeof(libtab[0]))
+
 static int str_eq(const char *a, const char *b) {
     for (int i = 0; a[i] || b[i]; i++)
         if (a[i] != b[i]) return 0;
@@ -395,10 +437,59 @@ static const char *path_abs(const char *path, char *buf, u32 sz) {
     return buf;
 }
 
-static int rawfile_lookup(const char *path) {
+/* ---- v1.72：路径 → 裸盘 LBA。先查精确路径表（rawtab），再对
+ * /lib、/lib64 下的路径按文件名兜底（libtab）。找不到返回 0
+ * （0 号扇区永不做文件，安全哨兵）。 ---- */
+static u32 rawfile_lba(const char *path) {
     for (int i = 0; i < NRAW; i++)
-        if (str_eq(path, rawtab[i].path)) return i;
-    return -1;
+        if (str_eq(path, rawtab[i].path)) return rawtab[i].lba;
+    /* /lib/... 或 /lib64/...：取最后一段文件名，查库名表 */
+    if (path[0] == '/' && path[1] == 'l' && path[2] == 'i' && path[3] == 'b' &&
+        (path[4] == '/' || (path[4] == '6' && path[5] == '4' && path[6] == '/'))) {
+        const char *base = path;
+        for (const char *s = path; *s; s++)
+            if (*s == '/') base = s + 1;
+        for (int i = 0; i < NLIB; i++)
+            if (str_eq(base, libtab[i].name)) return libtab[i].lba;
+    }
+    return 0;
+}
+
+static int rawfile_lookup(const char *path) {
+    return rawfile_lba(path) ? 0 : -1;
+}
+
+/* ---- v1.81：/lib、/lib64、/usr/lib 下的库路径按文件名兜底到 ffstore ----
+ * firefox 全套库都在 disk3 火狐仓（lib/ 前缀或顶层），而 ld.so 的
+ * 默认搜索路径是 /lib/x86_64-linux-gnu、/usr/lib/x86_64-linux-gnu、
+ * /lib、/usr/lib——按「最后一段文件名」去仓里认领（先 lib/ 后顶层），
+ * 默认搜索路径、LD_LIBRARY_PATH 全都天然成立。主盘 libtab 优先
+ * （libc 等走主盘），miss 才落到这里。 */
+static struct ff_ent *ff_lib_fallback(const char *path) {
+    int is_lib = path[0] == '/' && path[1] == 'l' && path[2] == 'i' &&
+                 path[3] == 'b' &&
+                 (path[4] == '/' || (path[4] == '6' && path[5] == '4' && path[6] == '/'));
+    int is_usrlib = path[0] == '/' && path[1] == 'u' && path[2] == 's' &&
+                    path[3] == 'r' && path[4] == '/' && path[5] == 'l' &&
+                    path[6] == 'i' && path[7] == 'b' &&
+                    (path[8] == '/' || (path[8] == '6' && path[9] == '4' && path[10] == '/'));
+    if (!is_lib && !is_usrlib) return 0;
+    const char *base = path;
+    for (const char *s = path; *s; s++)
+        if (*s == '/') base = s + 1;
+    if (!base[0]) return 0;
+    static char cand[128];
+    int n = 0;
+    for (const char *s = "/ffx/lib/"; *s; s++) cand[n++] = *s;
+    for (const char *s = base; *s && n < 126; s++) cand[n++] = *s;
+    cand[n] = 0;
+    struct ff_ent *e = ffstore_lookup(cand);
+    if (e) return e;
+    n = 0;
+    for (const char *s = "/ffx/"; *s; s++) cand[n++] = *s;
+    for (const char *s = base; *s && n < 126; s++) cand[n++] = *s;
+    cand[n] = 0;
+    return ffstore_lookup(cand);
 }
 
 /* 裸盘文件大小：问 elf.c（它认识 ELF 头），取 LOAD 段文件尾最大值 */
@@ -433,8 +524,10 @@ struct file {
     u32 ino;                    /* MFS inode 号 */
     u32 lba;                    /* v1.20：裸盘文件起始扇区 */
     u32 size;                   /* v1.20：裸盘文件大小 */
+    u8 disk;                    /* v1.79：0=主通道主盘 1=主通道从盘 2=副通道主盘(ffstore) */
     int pipe_id;                /* v1.22：管道槽号（F_PIPE 用） */
     int pipe_end;               /* v1.22：0=读端 1=写端 */
+    u64 memfd_base;             /* v1.75：memfd 池物理基址（0=未定长） */
 };
 
 static struct file fpool[NFILE];
@@ -458,10 +551,12 @@ void vfs_proc_fork(struct proc *child, struct proc *parent) {
             child->fds[i]->refcnt++;
         else if (child->fds[i] && child->fds[i]->type == F_PIPE)
             pipe_addref(child->fds[i]);
+        else if (child->fds[i] && child->fds[i]->type == F_FB)
+            child->fds[i]->refcnt++;     /* v1.77：fb 记录父子共享，引用各记各的 */
     }
 }
 
-/* ---- 退出：MFS/管道记录引用数 -1，归零释放 ---- */
+/* ---- 退出：MFS/管道/fb 记录引用数 -1，归零释放 ---- */
 void vfs_proc_exit(struct proc *p) {
     for (int i = 0; i < NOFILE; i++) {
         struct file *f = p->fds[i];
@@ -470,6 +565,11 @@ void vfs_proc_exit(struct proc *p) {
             f->refcnt = 0;
         }
         if (f && f->type == F_PIPE) pipe_release(f);
+        if (f && f->type == F_FB && --f->refcnt <= 0) {
+            f->used = 0;                 /* v1.77：握 fb 的进程全退场才解除心跳静音 */
+            f->refcnt = 0;
+            hb_set_quiet(0);
+        }
         p->fds[i] = 0;
     }
 }
@@ -574,6 +674,7 @@ long vfs_dup2(int oldfd, int newfd) {
     p->fds[newfd] = f;
     if (f->type == F_MFS) f->refcnt++;
     else if (f->type == F_PIPE) pipe_addref(f);
+    else if (f->type == F_FB) f->refcnt++;   /* v1.77：dup 出的分身也占一份 fb 引用 */
     return newfd;
 }
 
@@ -618,14 +719,50 @@ long vfs_open(const char *path, int flags) {
         return (long)fd;
     }
 
-    int ridx = rawfile_lookup(path);
-    if (ridx >= 0) {                         /* v1.20：裸盘大文件 */
+    /* v1.76：/dev/fb0——帧缓冲设备。links 图形模式 open 它拿
+       fd，ioctl 问分辨率/行距，mmap 把显存映射进用户区直写。
+       这里只登记类型，真正的物理地址在 vfs_fb_info 里给。 */
+    if (str_eq(path, "/dev/fb0")) {
+        f->used = 1; f->refcnt = 1; f->type = F_FB;
+        f->lba = 0; f->size = 0; f->pos = 0;
+        p->fds[fd] = f;
+        hb_set_quiet(1);             /* v1.77：图形程序上屏，心跳闭嘴别打花画面 */
+        return (long)fd;
+    }
+
+    /* v1.87：/dev/null——GLib gspawn 要开它垫子进程 stdin，
+       open 失败直接 g_assert 烧掉整个进程（e14 实测）。读=EOF，写=丢弃。 */
+    if (str_eq(path, "/dev/null")) {
+        f->used = 1; f->refcnt = 1; f->type = F_NULL;
+        f->lba = 0; f->size = 0; f->pos = 0;
+        p->fds[fd] = f;
+        return (long)fd;
+    }
+
+    u32 rlba = rawfile_lba(path);
+    if (rlba) {                              /* v1.20：裸盘大文件（v1.72 起含 /lib 按库名认领） */
         f->used = 1; f->refcnt = 1; f->type = F_RAW;
-        f->lba = rawtab[ridx].lba;
+        f->lba = rlba;
         f->size = rawfile_size(f->lba);
+        f->disk = 0;
         f->pos = (flags & O_APPEND) ? f->size : 0;
         p->fds[fd] = f;
         return (long)fd;
+    }
+
+    /* v1.79：/ffx/ 火狐文件仓（disk3 副通道主盘，表驱动） */
+    {
+        struct ff_ent *e = ffstore_lookup(path);
+        if (!e) e = ff_lib_fallback(path);   /* v1.81：/lib 系路径按库名兜底 */
+        if (e) {
+            f->used = 1; f->refcnt = 1; f->type = F_RAW;
+            f->lba = e->lba;
+            f->size = e->size;
+            f->disk = 2;
+            f->pos = (flags & O_APPEND) ? f->size : 0;
+            p->fds[fd] = f;
+            return (long)fd;
+        }
     }
 
     int ino = mfs_vfs_lookup(path);
@@ -647,7 +784,18 @@ long vfs_close(int fd) {
     if (!f) return -9;
     struct proc *p = (struct proc *)proc_cur();
     p->fds[fd] = 0;
+    if (f->type == F_FB) {           /* v1.77：fb 记录引用归零（fork/dup 各占一份）才解除心跳静音 */
+        if (--f->refcnt <= 0) {
+            f->used = 0;
+            f->refcnt = 0;
+            hb_set_quiet(0);
+        }
+        return 0;
+    }
     if (f->type == F_PIPE) { pipe_release(f); return 0; }
+    if (f->type == F_MEMFD || f->type == F_INOTI) {  /* v1.75：记录还池，池内存不回收 */
+        f->used = 0; f->refcnt = 0; return 0;
+    }
     if (f->type == F_MFS && --f->refcnt <= 0) { f->used = 0; f->refcnt = 0; }
     return 0;
 }
@@ -686,6 +834,16 @@ long vfs_read(int fd, void *buf, u32 n) {
         }
     }
     if (f->type == F_PIPE) return -9;        /* 写端不能读 */
+    if (f->type == F_INOTI) return -11;      /* v1.75：没事件可读，按 EAGAIN 办 */
+    if (f->type == F_MEMFD) {                /* v1.75：memfd 读 = 从池内存拷 */
+        if (f->pos >= f->size) return 0;
+        u32 got = f->size - f->pos;
+        if (got > n) got = n;
+        u8 *src = (u8 *)f->memfd_base + f->pos;
+        for (u32 k = 0; k < got; k++) ((u8 *)buf)[k] = src[k];
+        f->pos += got;
+        return (long)got;
+    }
     if (f->type == F_PROC) {                 /* v1.70：procfs 内容现场生成 */
         static u8 pbounce[2048];
         u32 len = procfs_fill((int)f->lba, (char *)pbounce, sizeof(pbounce));
@@ -696,6 +854,7 @@ long vfs_read(int fd, void *buf, u32 n) {
         f->pos += got;
         return (long)got;
     }
+    if (f->type == F_NULL) return 0;         /* v1.87：/dev/null 读 = EOF */
     if (f->type == F_URANDOM) {              /* v1.40：熵源设备，要多少给多少 */
         static u64 urand_state;
         if (!urand_state) {
@@ -717,7 +876,11 @@ long vfs_read(int fd, void *buf, u32 n) {
     if (f->type == F_RAW) {                  /* v1.20：裸盘大文件 */
         if (f->pos >= f->size) return 0;
         if (f->pos + n > f->size) n = f->size - f->pos;
-        long r = raw_read(f->lba, f->pos, buf, n);
+        long r;
+        if (f->disk == 2)
+            r = ffstore_read(f->lba, f->pos, buf, n);   /* v1.79：disk3 火狐仓 */
+        else
+            r = raw_read(f->lba, f->pos, buf, n);
         if (r > 0) f->pos += (u32)r;
         return r;
     }
@@ -737,6 +900,7 @@ long vfs_write(int fd, const void *buf, u32 n) {
         sched_hold(0);
         return (long)n;
     }
+    if (f->type == F_NULL) return (long)n;   /* v1.87：/dev/null 写 = 黑洞吞掉 */
     if (f->type == F_PIPE && f->pipe_end == 1) {   /* v1.22：管道写端 */
         struct pipebuf *pb = pipe_of(f);
         if (pb->nreaders == 0) return -32;     /* -EPIPE：没人听了 */
@@ -768,6 +932,18 @@ long vfs_write(int fd, const void *buf, u32 n) {
         return (long)put;
     }
     if (f->type == F_PROC) return -1;        /* v1.70：/proc 只读，写回 EPERM */
+    if (f->type == F_INOTI) return -9;       /* v1.75：监听 fd 不收写 */
+    if (f->type == F_MEMFD) {                /* v1.75：memfd 写 = 往池内存拷，顺带长尺寸 */
+        if (!f->memfd_base) return -9;       /* 没 ftruncate 过：没地盘 */
+        if (f->pos + n > f->size) {
+            if (f->pos + n > MEMFD_MAXSZ) return -12;
+            f->size = f->pos + (u32)n;
+        }
+        u8 *dst = (u8 *)f->memfd_base + f->pos;
+        for (u32 k = 0; k < n; k++) dst[k] = ((const u8 *)buf)[k];
+        f->pos += n;
+        return (long)n;
+    }
     long r = mfs_vwrite((int)f->ino, f->pos, buf, n);
     if (r > 0) f->pos += (u32)r;
     return r;
@@ -779,10 +955,13 @@ long vfs_lseek(int fd, long off, int whence) {
     struct file *f = fd_get(fd);
     if (!f) return -9;
     if (f->type == F_CONSOLE) return -29;    /* -ESPIPE：屏幕不能挪指针 */
+    if (f->type == F_NULL) return 0;         /* v1.87：/dev/null 指针恒 0 */
     long size;
     if (f->type == F_PROC) {                 /* v1.70：大小 = 现场生成的内容长 */
         static u8 lbounce[2048];
         size = (long)procfs_fill((int)f->lba, (char *)lbounce, sizeof(lbounce));
+    } else if (f->type == F_MEMFD) {         /* v1.75：memfd 大小 = ftruncate 记的账 */
+        size = (long)f->size;
     } else {
         size = (f->type == F_RAW) ? (long)f->size : (long)mfs_vsize((int)f->ino);
     }
@@ -832,6 +1011,7 @@ long vfs_fstat(int fd, void *st) {
     if (!f) return -9;
     if (f->type == F_CONSOLE) { fill_stat((u8 *)st, 0, 1, 0, 0); return 0; }
     if (f->type == F_URANDOM) { fill_stat((u8 *)st, 0, 1, 777, 0); return 0; }  /* v1.40：字符设备 */
+    if (f->type == F_NULL)    { fill_stat((u8 *)st, 0, 1, 3, 0);   return 0; }  /* v1.87：/dev/null 字符设备 */
     if (f->type == F_PROC) {                 /* v1.70：procfs——目录给目录态，文件给内容长 */
         static u8 sbounce[2048];
         u32 len = procfs_fill((int)f->lba, (char *)sbounce, sizeof(sbounce));
@@ -839,6 +1019,7 @@ long vfs_fstat(int fd, void *st) {
         return 0;
     }
     if (f->type == F_RAW) { fill_stat((u8 *)st, f->size, 0, (u64)f->lba, 0); return 0; }
+    if (f->type == F_MEMFD) { fill_stat((u8 *)st, f->size, 0, (u64)f->lba + 300000, 0); return 0; }  /* v1.75 */
     /* v1.25：MFS 文件/目录都查真实类型和大小（目录以前会拿到 -1 当大小） */
     int type = 0; u32 size = 0;
     mfs_vstat((int)f->ino, &type, &size);
@@ -862,10 +1043,19 @@ long vfs_fstatat(int dirfd, const char *path, void *st) {
         fill_stat((u8 *)st, len, 0, (u64)node + 200000, procfs_is_dir(node));
         return 0;
     }
-    int ridx = rawfile_lookup(path);
-    if (ridx >= 0) {
-        fill_stat((u8 *)st, rawfile_size(rawtab[ridx].lba), 0, (u64)rawtab[ridx].lba, 0);
+    u32 rlba = rawfile_lba(path);
+    if (rlba) {
+        fill_stat((u8 *)st, rawfile_size(rlba), 0, (u64)rlba, 0);
         return 0;
+    }
+    /* v1.79：/ffx/ 火狐仓路径的 stat（ld.so dlopen 前先 stat 库文件） */
+    {
+        struct ff_ent *e = ffstore_lookup(path);
+        if (!e) e = ff_lib_fallback(path);   /* v1.81：/lib 系路径按库名兜底 */
+        if (e) {
+            fill_stat((u8 *)st, e->size, 0, (u64)e->lba + 400000, 0);
+            return 0;
+        }
     }
     int ino = mfs_vfs_lookup(path);
     if (ino < 0) return -2;                  /* -ENOENT */
@@ -885,6 +1075,8 @@ long vfs_pread(int fd, void *buf, u32 n, u64 off) {
     if (f->type == F_RAW) {
         if (off >= f->size) return 0;
         if (off + n > f->size) n = f->size - (u32)off;
+        if (f->disk == 2)
+            return ffstore_read(f->lba, off, buf, n);   /* v1.79：disk3 火狐仓 */
         return raw_read(f->lba, off, buf, n);
     }
     return mfs_vread((int)f->ino, (u32)off, buf, n);
@@ -1001,6 +1193,7 @@ long vfs_unlink(const char *path) {
     path = path_abs(path, pbuf, sizeof(pbuf));       /* v1.70 */
     if (path_is_proc(path)) return -1;        /* /proc 不许删 */
     if (rawfile_lookup(path) >= 0) return -1; /* -EPERM：裸盘系统文件不让删 */
+    if (ffstore_lookup(path)) return -1;      /* v1.79：/ffx/ 火狐仓只读，不许删 */
     int ino = mfs_vfs_lookup(path);
     if (ino < 0) return -2;                   /* -ENOENT */
     int type = 0; u32 sz;
@@ -1027,9 +1220,135 @@ long vfs_rename(const char *oldp, const char *newp) {
 int vfs_pipe_ready(int fd) {
     struct file *f = fd_get(fd);
     if (!f) return 0;                        /* 空 fd：不就绪 */
+    if (f->type == F_INOTI) return 0;        /* v1.75：inotify 没事件可报，别让 poll 空转 */
     if (f->type != F_PIPE || f->pipe_end != 0) return 1;   /* 非管道读端：恒就绪 */
     struct pipebuf *pb = pipe_of(f);
     return pb->len > 0 || pb->eof;
+}
+
+/* ============================================================
+ * v1.76 — /dev/fb0 帧缓冲设备（links 图形模式的直通车）
+ * links 的 fb 驱动要三样：ioctl 问 fb_var/fb_fix_screeninfo、
+ * mmap 显存、fsync 装样子。open 在 vfs_open 里登记 F_FB 类型，
+ * 这里把设备参数递给 linuxabi 的 ioctl/mmap 分支：
+ *   phys  = VBE stash 里的线性帧缓冲物理地址
+ *   w/h   = 1920x1080（gfx_dev_info 的真实像素口径）
+ *   pitch = 7680 字节（32bpp 一行）
+ *   size  = pitch * h（smem_len 口径）
+ * ============================================================ */
+int vfs_fb_info(int fd, u32 *phys, u32 *w, u32 *h, u32 *pitch, u32 *size) {
+    struct file *f = fd_get(fd);
+    if (!f || f->type != F_FB) return -1;
+    u32 pw, ph, pp;
+    gfx_dev_info(&pw, &ph, &pp);
+    if (!pw || !ph) return -1;               /* 图形栈没起来：没有 fb 设备 */
+    if (phys) *phys = gfx_fb_phys();
+    if (w) *w = pw;
+    if (h) *h = ph;
+    if (pitch) *pitch = pp;
+    if (size) *size = pp * ph;
+    return 0;
+}
+
+/* v1.76：fd 是不是控制台（ioctl 分流用：termios/VT 走这条线） */
+int vfs_console_fd(int fd) {
+    struct file *f = fd_get(fd);
+    return f && f->type == F_CONSOLE;
+}
+
+/* ============================================================
+ * v1.75 — memfd_create + inotify（山③火狐地基）
+ * 火狐的 WebRender 共享内存走 memfd+shm 路径，GLib 的文件监控
+ * 走 inotify——这两族调用以前压根没有，程序进门就撞墙。
+ * ============================================================ */
+
+/* memfd_create(name, flags)：领一条匿名内存文件记录。
+ * name/flags 都装没事（真内核也只拿 name 做 /proc/<fd>/fd 名），
+ * 大小先记 0，ftruncate 才从池里划地盘。 */
+long vfs_memfd_create(void) {
+    struct proc *p = (struct proc *)proc_cur();
+    if (!p) return -9;
+    int fd = -1;
+    for (int i = 0; i < NOFILE; i++)
+        if (!p->fds[i]) { fd = i; break; }
+    if (fd < 0) return -24;                  /* -EMFILE */
+    struct file *f = 0;
+    for (int i = 0; i < NFILE; i++)
+        if (!fpool[i].used) { f = &fpool[i]; break; }
+    if (!f) return -24;
+    f->used = 1; f->refcnt = 1; f->type = F_MEMFD;
+    f->pos = 0; f->size = 0; f->memfd_base = 0;
+    p->fds[fd] = f;
+    return (long)fd;
+}
+
+/* ftruncate(fd, len)：memfd 定长——第一次调用从池里划一块
+ * 页对齐的物理区并清零；再调只认缩（扩容要搬家，不做）。 */
+long vfs_memfd_ftruncate(int fd, u64 len) {
+    struct file *f = fd_get(fd);
+    if (!f) return -9;
+    if (f->type != F_MEMFD) return -22;      /* -EINVAL：只对 memfd 有意义 */
+    if (len == 0 || len > MEMFD_MAXSZ) return -22;
+    len = (len + 0xFFFUL) & ~0xFFFUL;        /* 页对齐 */
+    if (!f->memfd_base) {
+        if (memfd_pool_cur + len > MEMFD_POOL_END) return -12;  /* -ENOMEM */
+        f->memfd_base = memfd_pool_cur;
+        memfd_pool_cur += len;
+        for (u64 k = 0; k < len; k++) ((u8 *)f->memfd_base)[k] = 0;
+    }
+    if (len < f->size) f->size = (u32)len;   /* 只许缩 */
+    f->pos = 0;
+    return 0;
+}
+
+/* mmap 用：memfd 的池物理基址（0 = 不是 memfd 或还没定长） */
+u64 vfs_memfd_phys(int fd) {
+    struct file *f = fd_get(fd);
+    if (!f || f->type != F_MEMFD) return 0;
+    return f->memfd_base;
+}
+
+/* v1.75：这个 fd 是不是 memfd（ftruncate 分流用） */
+int vfs_is_memfd(int fd) {
+    struct file *f = fd_get(fd);
+    return f && f->type == F_MEMFD;
+}
+
+/* inotify_init1(flags)：领一个监听 fd。ino 字段挪用当 watch
+ * 描述符计数器（F_INOTI 用不到 inode）。 */
+long vfs_inotify_init(void) {
+    struct proc *p = (struct proc *)proc_cur();
+    if (!p) return -9;
+    int fd = -1;
+    for (int i = 0; i < NOFILE; i++)
+        if (!p->fds[i]) { fd = i; break; }
+    if (fd < 0) return -24;
+    struct file *f = 0;
+    for (int i = 0; i < NFILE; i++)
+        if (!fpool[i].used) { f = &fpool[i]; break; }
+    if (!f) return -24;
+    f->used = 1; f->refcnt = 1; f->type = F_INOTI;
+    f->pos = 0; f->size = 0; f->ino = 0; f->memfd_base = 0;
+    p->fds[fd] = f;
+    return (long)fd;
+}
+
+/* inotify_add_watch(fd, path, mask)：路径存在就发 watch 描述符。
+ * mask 装没事——事件我们不产（MFS 没有改动通知的钩子），
+ * GLib 拿到合法 fd+wd 就能把 GFileMonitor 架起来。 */
+long vfs_inotify_add_watch(int fd, const char *path) {
+    struct file *f = fd_get(fd);
+    if (!f || f->type != F_INOTI) return -9;
+    if (vfs_access(path, 0) != 0) return -2; /* -ENOENT */
+    return (long)++f->ino;                   /* wd 从 1 递增 */
+}
+
+/* inotify_rm_watch(fd, wd)：账面除名，永远成功 */
+long vfs_inotify_rm_watch(int fd, int wd) {
+    struct file *f = fd_get(fd);
+    if (!f || f->type != F_INOTI) return -9;
+    (void)wd;
+    return 0;
 }
 
 /* ---- v1.70：chdir——切进程工作目录 ----
