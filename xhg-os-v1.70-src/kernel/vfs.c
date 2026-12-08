@@ -323,7 +323,8 @@ int procfs_getdents(int node, u32 *poff, char *out_name, int *out_type) {
  * nreaders/nwriters：两端各自的记录引用数（fork 会 +1），全零
  * 才回收槽位。 */
 #define PIPESZ 512
-#define NPIPE  4
+#define NPIPE  128              /* v1.89：4 不够火狐 GTK 初始化（glib 先开满 4 条，
+                                    nsAppShell 的自唤醒管道再要就 EMFILE，MOZ 断言崩） */
 struct pipebuf {
     int inuse;
     u8 data[PIPESZ];            /* 环形缓冲 */

@@ -31,7 +31,8 @@ class Mon:
         keymap = {' ': 'spc', ';': 'semicolon', '-': 'minus', '.': 'dot',
                   '/': 'slash', '=': 'equal', '|': 'shift-backslash',
                   '_': 'shift-minus', ':': 'shift-semicolon',
-                  '[': 'bracket_left', ']': 'bracket_right'}
+                  '[': 'bracket_left', ']': 'bracket_right',
+                  '>': 'shift-dot', '<': 'shift-comma'}
         for ch in text:
             if ch.isupper():                      # v1.29：大写 = shift-小写
                 k = 'shift-' + ch.lower()

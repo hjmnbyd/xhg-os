@@ -227,3 +227,36 @@ void printf(const char *fmt, ...) {
     }
     __builtin_va_end(ap);
 }
+
+/* ---- v1.85 调试：COM1 串口镜像 ----
+   屏显会被滚掉，GUI 长输出里早先的 [uid] 行抓不到。
+   QEMU 挂 -serial file: 后这里写的每个字节都全量落盘。 */
+#define COM1_PORT 0x3F8
+static int serial_ready = 0;
+static void serial_init_once(void) {
+    outb(COM1_PORT + 1, 0x00);   /* 关串口中断 */
+    outb(COM1_PORT + 3, 0x80);   /* DLAB=1 */
+    outb(COM1_PORT + 0, 0x01);   /* 除数 1 = 115200 */
+    outb(COM1_PORT + 1, 0x00);
+    outb(COM1_PORT + 3, 0x03);   /* 8N1 */
+    outb(COM1_PORT + 2, 0xC7);   /* FIFO 清空使能 */
+    outb(COM1_PORT + 4, 0x0B);   /* RTS/DSR/OUT2 */
+    serial_ready = 1;
+}
+void serial_putc_s(char c) {
+    if (!serial_ready) serial_init_once();
+    while (!(inb(COM1_PORT + 5) & 0x20)) { }   /* 等发送保持寄存器空 */
+    outb(COM1_PORT, (u8)c);
+}
+void serial_puts(const char *s) {
+    while (*s) serial_putc_s(*s++);
+}
+void serial_putint(int v) {
+    char buf[12];
+    int i = 0;
+    unsigned u = (unsigned)v;
+    if (v < 0) { serial_putc_s('-'); u = (unsigned)(-(long)v); }
+    if (u == 0) { serial_putc_s('0'); return; }
+    while (u) { buf[i++] = '0' + (char)(u % 10); u /= 10; }
+    while (i) serial_putc_s(buf[--i]);
+}

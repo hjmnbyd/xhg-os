@@ -2,33 +2,35 @@
  * MiniOS v1.15 — MFS 磁盘文件系统
  * 第一个真正的文件系统：数据落盘，关机重启还在。
  * 之前的 fs.c 是内存盘（关机就没），disk2.c 只会整文件搬运；
- * MFS 有超级块、块位图、inode 表和目录树，放在第一块盘
- * 高位区域（LBA 8192 起，4MB），跟引导/内核/程序区互不干扰。
+ * MFS 有超级块、块位图、inode 表和目录树。
+ * v1.71：整体搬到第二块盘（主通道从盘，32MB 专盘专用），
+ * 第一块盘让给引导/内核/程序区，互不干扰；容量 4MB→约31.5MB、
+ * inode 64→512，给 Python 标准库腾地方。
  *
- * 布局：
- *   LBA 8192        超级块（1 扇区）
- *   LBA 8193~8194   块位图（8192 个数据块 → 1KB → 2 扇区）
- *   LBA 8195~8202   inode 表（64 个 × 64B = 4KB → 8 扇区）
- *   LBA 8203 起     数据区（8192 块 × 512B = 4MB）
+ * 布局（第二块盘）：
+ *   LBA 2048        超级块（1 扇区）
+ *   LBA 2049~2064   块位图（63000 个数据块 → 7.7KB → 16 扇区）
+ *   LBA 2065~2128   inode 表（512 个 × 64B = 32KB → 64 扇区）
+ *   LBA 2129 起     数据区（63000 块 × 512B ≈ 31.5MB）
  *
  * inode：64 字节，11 个直接块 + 1 个一级间接块 + 1 个二级间接块
  * （v1.50，记录仍是 64B，dindirect 用的是原来空着的 56~59 字节，
  * 老盘上那里是 0 = 没用，天然兼容），单文件上限
- * 11*512 + 128*512 + 128*128*512 ≈ 8.4MB；实际再受数据区 4MB 约束，
- * 代码里统一按 MFS_MAXFILE（3MB）设限，给其他文件留地。
+ * 11*512 + 128*512 + 128*128*512 ≈ 8.4MB；代码里按 MFS_MAXFILE 设限
+ * （v1.71 收到 16000 块 ≈ 7.8MB，给别的文件留地方）。
  * 目录也是文件：内容是一串 32 字节目录项 {inode 号, 名字}，
  * 根目录固定是 0 号 inode。
  * ============================================================ */
 #include "kernel.h"
 
 /* ---- 磁盘布局 ---- */
-#define MFS_LBA        8192
-#define MFS_BLOCKS     8192              /* 数据块总数（4MB） */
-#define MFS_INODES     64
+#define MFS_LBA        2048
+#define MFS_BLOCKS     63000             /* 数据块总数（约 31.5MB） */
+#define MFS_INODES     512
 #define SB_LBA         (MFS_LBA)         /* 超级块 */
-#define BM_LBA         (MFS_LBA + 1)     /* 位图，2 扇区 */
-#define INO_LBA        (MFS_LBA + 3)     /* inode 表，8 扇区 */
-#define DATA_LBA       (MFS_LBA + 11)    /* 数据区起点 */
+#define BM_LBA         (MFS_LBA + 1)     /* 位图，16 扇区 */
+#define INO_LBA        (MFS_LBA + 17)    /* inode 表，64 扇区 */
+#define DATA_LBA       (MFS_LBA + 81)    /* 数据区起点 */
 
 #define MAGIC          0x3153464Du       /* "MFS1" 小端 */
 
@@ -53,15 +55,15 @@ struct mfs_inode {
     u32 dindirect;                       /* v1.50：二级间接块号，0 = 没用 */
 };
 
-/* v1.50：单文件上限。理论 8.4MB，但数据区总共 4MB 还要别的文件住，
- * 收到 3MB（6144 块）够 libc.so.6（2.1MB）这类真家伙落脚 */
-#define MFS_MAXFILE  (6144u * 512)
+/* v1.50：单文件上限。理论 8.4MB，但数据区总共 31.5MB 还要别的文件住，
+ * 收到 16000 块（7.8MB）够 libc.so.6（2.1MB）这类真家伙落脚还有富余 */
+#define MFS_MAXFILE  (16000u * 512)
 
 #define DIRENT_LEN  32
 #define NAME_MAX    27
 
 /* ---- 静态缓冲（内核堆只有 64KB，别去挤） ---- */
-static u8  bm_cache[1024];               /* 位图缓存：8192 块 = 1KB */
+static u8  bm_cache[8000];               /* 位图缓存：63000 块 = 7875B，取整 8000 */
 static u8  iobuf[512];                   /* 数据块中转 */
 static u8  indbuf[512];                  /* 一级间接块中转 */
 static u8  dinbuf[512];                  /* v1.50：二级间接顶层表中转 */
@@ -87,7 +89,7 @@ static int inode_read(u32 no, struct mfs_inode *out) {
     if (no >= MFS_INODES) return -1;
     u8 sec[512];
     u32 lba = INO_LBA + no / 8;          /* 每扇区 8 条 inode */
-    if (ata_read_sectors(lba, 1, sec)) return -1;
+    if (ata2_read_sectors(lba, 1, sec)) return -1;
     const u8 *p = sec + (no % 8) * 64;
     out->size = get_u32(p);
     out->type = p[4];
@@ -101,7 +103,7 @@ static int inode_write(u32 no, const struct mfs_inode *in) {
     if (no >= MFS_INODES) return -1;
     u32 lba = INO_LBA + no / 8;
     u8 sec[512];
-    if (ata_read_sectors(lba, 1, sec)) return -1;   /* 同扇区别的 inode 别丢 */
+    if (ata2_read_sectors(lba, 1, sec)) return -1;   /* 同扇区别的 inode 别丢 */
     u8 *p = sec + (no % 8) * 64;
     put_u32(p, in->size);
     p[4] = in->type;
@@ -110,12 +112,12 @@ static int inode_write(u32 no, const struct mfs_inode *in) {
     put_u32(p + 52, in->indirect);
     put_u32(p + 56, in->dindirect);      /* v1.50 */
     for (int i = 60; i < 64; i++) p[i] = 0;
-    return ata_write_sectors(lba, 1, sec);
+    return ata2_write_sectors(lba, 1, sec);
 }
 
 /* ---- 位图：分配 / 释放 ---- */
 static void bm_flush(void) {
-    if (bm_dirty) { ata_write_sectors(BM_LBA, 2, bm_cache); bm_dirty = 0; }
+    if (bm_dirty) { ata2_write_sectors(BM_LBA, 16, bm_cache); bm_dirty = 0; }
 }
 
 static int block_alloc(void) {
@@ -142,16 +144,16 @@ static u32 file_block_no(const struct mfs_inode *in, u32 n) {
     u32 i = n - 11;
     if (i < 128) {                       /* 一级间接 */
         if (!in->indirect) return 0;
-        if (ata_read_sectors(DATA_LBA + in->indirect, 1, indbuf)) return 0;
+        if (ata2_read_sectors(DATA_LBA + in->indirect, 1, indbuf)) return 0;
         return get_u32(indbuf + i * 4);
     }
     /* v1.50：二级间接（n >= 139） */
     u32 d = i - 128;
     if (d >= 128u * 128 || !in->dindirect) return 0;
-    if (ata_read_sectors(DATA_LBA + in->dindirect, 1, dinbuf)) return 0;
+    if (ata2_read_sectors(DATA_LBA + in->dindirect, 1, dinbuf)) return 0;
     u32 t2 = get_u32(dinbuf + (d / 128) * 4);
     if (!t2) return 0;
-    if (ata_read_sectors(DATA_LBA + t2, 1, din2buf)) return 0;
+    if (ata2_read_sectors(DATA_LBA + t2, 1, din2buf)) return 0;
     return get_u32(din2buf + (d % 128) * 4);
 }
 
@@ -167,12 +169,12 @@ static int file_block_set(struct mfs_inode *in, u32 n, u32 phys) {
             int b = block_alloc();
             if (b < 0) return -1;
             for (int k = 0; k < 512; k++) indbuf[k] = 0;
-            if (ata_write_sectors(DATA_LBA + b, 1, indbuf)) return -1;
+            if (ata2_write_sectors(DATA_LBA + b, 1, indbuf)) return -1;
             in->indirect = (u32)b;
         }
-        if (ata_read_sectors(DATA_LBA + in->indirect, 1, indbuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + in->indirect, 1, indbuf)) return -1;
         put_u32(indbuf + i * 4, phys);
-        return ata_write_sectors(DATA_LBA + in->indirect, 1, indbuf);
+        return ata2_write_sectors(DATA_LBA + in->indirect, 1, indbuf);
     }
     /* v1.50：二级间接（n >= 139） */
     u32 d = i - 128;
@@ -181,23 +183,23 @@ static int file_block_set(struct mfs_inode *in, u32 n, u32 phys) {
         int b = block_alloc();
         if (b < 0) return -1;
         for (int k = 0; k < 512; k++) dinbuf[k] = 0;
-        if (ata_write_sectors(DATA_LBA + b, 1, dinbuf)) return -1;
+        if (ata2_write_sectors(DATA_LBA + b, 1, dinbuf)) return -1;
         in->dindirect = (u32)b;
     }
-    if (ata_read_sectors(DATA_LBA + in->dindirect, 1, dinbuf)) return -1;
+    if (ata2_read_sectors(DATA_LBA + in->dindirect, 1, dinbuf)) return -1;
     u32 t2 = get_u32(dinbuf + (d / 128) * 4);
     if (!t2) {                           /* 第二层表按需建 */
         int b = block_alloc();
         if (b < 0) return -1;
         for (int k = 0; k < 512; k++) din2buf[k] = 0;
-        if (ata_write_sectors(DATA_LBA + b, 1, din2buf)) return -1;
+        if (ata2_write_sectors(DATA_LBA + b, 1, din2buf)) return -1;
         t2 = (u32)b;
         put_u32(dinbuf + (d / 128) * 4, t2);
-        if (ata_write_sectors(DATA_LBA + in->dindirect, 1, dinbuf)) return -1;
+        if (ata2_write_sectors(DATA_LBA + in->dindirect, 1, dinbuf)) return -1;
     }
-    if (ata_read_sectors(DATA_LBA + t2, 1, din2buf)) return -1;
+    if (ata2_read_sectors(DATA_LBA + t2, 1, din2buf)) return -1;
     put_u32(din2buf + (d % 128) * 4, phys);
-    return ata_write_sectors(DATA_LBA + t2, 1, din2buf);
+    return ata2_write_sectors(DATA_LBA + t2, 1, din2buf);
 }
 
 /* 释放文件占的所有数据块（含两级间接块本身） */
@@ -205,7 +207,7 @@ static void file_free_blocks(struct mfs_inode *in) {
     for (int i = 0; i < 11; i++)
         if (in->direct[i]) { block_free(in->direct[i]); in->direct[i] = 0; }
     if (in->indirect) {
-        if (ata_read_sectors(DATA_LBA + in->indirect, 1, indbuf) == 0)
+        if (ata2_read_sectors(DATA_LBA + in->indirect, 1, indbuf) == 0)
             for (u32 k = 0; k < 128; k++) {
                 u32 b = get_u32(indbuf + k * 4);
                 if (b) block_free(b);
@@ -214,11 +216,11 @@ static void file_free_blocks(struct mfs_inode *in) {
         in->indirect = 0;
     }
     if (in->dindirect) {                 /* v1.50：二级间接整棵树 */
-        if (ata_read_sectors(DATA_LBA + in->dindirect, 1, dinbuf) == 0)
+        if (ata2_read_sectors(DATA_LBA + in->dindirect, 1, dinbuf) == 0)
             for (u32 t = 0; t < 128; t++) {
                 u32 t2 = get_u32(dinbuf + t * 4);
                 if (!t2) continue;
-                if (ata_read_sectors(DATA_LBA + t2, 1, din2buf) == 0)
+                if (ata2_read_sectors(DATA_LBA + t2, 1, din2buf) == 0)
                     for (u32 k = 0; k < 128; k++) {
                         u32 b = get_u32(din2buf + k * 4);
                         if (b) block_free(b);
@@ -266,7 +268,7 @@ static int walk(const char *path) {
         for (u32 b = 0; b < blocks && found < 0; b++) {
             u32 phys = file_block_no(&din, b);
             if (!phys) break;
-            if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+            if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
             for (u32 off = 0; off < 512; off += DIRENT_LEN) {
                 u32 ino = get_u32(iobuf + off);
                 if (ino && s_eq((const char *)(iobuf + off + 4), name)) {
@@ -317,13 +319,13 @@ static int dir_add(u32 dir, const char *name, u32 ino) {
     for (u32 b = 0; b < blocks; b++) {
         u32 phys = file_block_no(&din, b);
         if (!phys) break;
-        if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         for (u32 off = 0; off < 512; off += DIRENT_LEN) {
             if (!get_u32(iobuf + off)) {
                 put_u32(iobuf + off, ino);
                 for (int k = 0; k < NAME_MAX + 1; k++) iobuf[off + 4 + k] = 0;
                 for (int k = 0; name[k]; k++) iobuf[off + 4 + k] = name[k];
-                return ata_write_sectors(DATA_LBA + phys, 1, iobuf);
+                return ata2_write_sectors(DATA_LBA + phys, 1, iobuf);
             }
         }
     }
@@ -337,19 +339,19 @@ static int dir_add(u32 dir, const char *name, u32 ino) {
         if (file_block_set(&din, blocks, (u32)nb)) { block_free((u32)nb); return -1; }
         din.size += DIRENT_LEN;
         if (inode_write(dir, &din)) return -1;
-        return ata_write_sectors(DATA_LBA + nb, 1, iobuf);
+        return ata2_write_sectors(DATA_LBA + nb, 1, iobuf);
     }
     /* 最后一块还有半截空间：写进最后一块的尾部 */
     u32 phys = file_block_no(&din, blocks - 1);
     if (!phys) return -1;
-    if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+    if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
     u32 off = din.size % 512;
     put_u32(iobuf + off, ino);
     for (int k = 0; k < NAME_MAX + 1; k++) iobuf[off + 4 + k] = 0;
     for (int k = 0; name[k]; k++) iobuf[off + 4 + k] = name[k];
     din.size += DIRENT_LEN;
     if (inode_write(dir, &din)) return -1;
-    return ata_write_sectors(DATA_LBA + phys, 1, iobuf);
+    return ata2_write_sectors(DATA_LBA + phys, 1, iobuf);
 }
 
 /* ---- 对外接口 ---- */
@@ -372,15 +374,15 @@ int mfs_format(void) {
     put_u32(sec + 16, sb.inode_lba);
     put_u32(sec + 20, sb.data_lba);
     put_u32(sec + 24, sb.root_inode);
-    if (ata_write_sectors(SB_LBA, 1, sec)) return -1;
+    if (ata2_write_sectors(SB_LBA, 1, sec)) return -1;
 
-    for (int i = 0; i < 1024; i++) bm_cache[i] = 0;
+    for (int i = 0; i < 8000; i++) bm_cache[i] = 0;
     bm_dirty = 1;
     bm_flush();
 
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 64; i++) {
         for (int k = 0; k < 512; k++) sec[k] = 0;
-        if (ata_write_sectors(INO_LBA + i, 1, sec)) return -1;
+        if (ata2_write_sectors(INO_LBA + i, 1, sec)) return -1;
     }
     /* 0 号 = 根目录 */
     struct mfs_inode root;
@@ -391,20 +393,20 @@ int mfs_format(void) {
 
 void mfs_init(void) {
     u8 sec[512];
-    for (int i = 0; i < 1024; i++) bm_cache[i] = 0;
+    for (int i = 0; i < 8000; i++) bm_cache[i] = 0;
     bm_dirty = 0;
-    if (ata_read_sectors(SB_LBA, 1, sec) || get_u32(sec) != MAGIC) {
-        printf("mfs: no filesystem on disk, formatting 4MB...\n");
-        if (mfs_format() == 0) printf("mfs: formatted (64 inodes, 8192 blocks)\n");
+    if (ata2_read_sectors(SB_LBA, 1, sec) || get_u32(sec) != MAGIC) {
+        printf("mfs: no filesystem on disk, formatting 31.5MB...\n");
+        if (mfs_format() == 0) printf("mfs: formatted (512 inodes, 63000 blocks)\n");
         else printf("mfs: format FAILED\n");
         return;
     }
-    if (ata_read_sectors(BM_LBA, 2, bm_cache)) {
+    if (ata2_read_sectors(BM_LBA, 16, bm_cache)) {
         printf("mfs: bitmap read failed, reformatting...\n");
         mfs_format();
         return;
     }
-    printf("mfs: mounted (64 inodes, 8192 data blocks)\n");
+    printf("mfs: mounted (512 inodes, 63000 data blocks)\n");
 }
 
 int mfs_mkdir(const char *path) {
@@ -439,7 +441,7 @@ int mfs_ls(const char *path) {
     for (u32 b = 0; b < blocks; b++) {
         u32 phys = file_block_no(&din, b);
         if (!phys) break;
-        if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         for (u32 off = 0; off < 512; off += DIRENT_LEN) {
             u32 ino = get_u32(iobuf + off);
             if (!ino) continue;
@@ -492,7 +494,7 @@ int mfs_write_file(const char *path, const void *data, u32 len) {
         for (u32 k = 0; k < 512; k++) iobuf[k] = 0;
         for (u32 k = 0; k < n; k++) iobuf[k] = ((const u8 *)data)[off + k];
         if (file_block_set(&in, b, (u32)nb) ||
-            ata_write_sectors(DATA_LBA + nb, 1, iobuf)) {
+            ata2_write_sectors(DATA_LBA + nb, 1, iobuf)) {
             file_free_blocks(&in); inode_write((u32)existing, &in); return -5;
         }
     }
@@ -523,7 +525,7 @@ int mfs_read_file(const char *path, void *buf, u32 cap) {
     for (u32 b = 0; b < blocks; b++) {
         u32 phys = file_block_no(&in, b);
         if (!phys) return -1;
-        if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         u32 off = b * 512;
         u32 c = n - off < 512 ? n - off : 512;
         for (u32 k = 0; k < c; k++) ((u8 *)buf)[off + k] = iobuf[k];
@@ -547,7 +549,7 @@ int mfs_rm(const char *path) {
         for (u32 b = 0; b < blocks; b++) {
             u32 phys = file_block_no(&in, b);
             if (!phys) break;
-            if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+            if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
             for (u32 off = 0; off < 512; off += DIRENT_LEN)
                 if (get_u32(iobuf + off)) return -3;    /* 里面还有东西 */
         }
@@ -562,12 +564,12 @@ int mfs_rm(const char *path) {
     for (u32 b = 0; b < blocks; b++) {
         u32 phys = file_block_no(&din, b);
         if (!phys) break;
-        if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         for (u32 off = 0; off < 512; off += DIRENT_LEN) {
             if (get_u32(iobuf + off) == (u32)ino &&
                 s_eq((const char *)(iobuf + off + 4), name)) {
                 put_u32(iobuf + off, 0);
-                int r = ata_write_sectors(DATA_LBA + phys, 1, iobuf);
+                int r = ata2_write_sectors(DATA_LBA + phys, 1, iobuf);
                 bm_flush();
                 return r;
             }
@@ -650,7 +652,7 @@ int mfs_vreaddir(int ino, u32 *poff, char *out_name, int *out_type, u32 *out_ino
         u32 off = (slot % (512 / DIRENT_LEN)) * DIRENT_LEN;
         u32 phys = file_block_no(&din, b);
         if (!phys) break;
-        if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         u32 eino = get_u32(iobuf + off);
         if (!eino) continue;                     /* 空槽位（删过）跳过 */
         int k = 0;
@@ -698,12 +700,12 @@ int mfs_rename(const char *oldp, const char *newp) {
     for (u32 b = 0; b < blocks && !removed; b++) {
         u32 phys = file_block_no(&din, b);
         if (!phys) break;
-        if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         for (u32 off = 0; off < 512; off += DIRENT_LEN) {
             if (get_u32(iobuf + off) == (u32)ino &&
                 s_eq((const char *)(iobuf + off + 4), oldname)) {
                 put_u32(iobuf + off, 0);
-                if (ata_write_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+                if (ata2_write_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
                 removed = 1;
                 break;
             }
@@ -733,7 +735,7 @@ int mfs_vread(int ino, u32 off, void *buf, u32 len) {
         if (c > n - done) c = n - done;
         u32 phys = file_block_no(&in, bno);
         if (!phys) return -1;
-        if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         for (u32 k = 0; k < c; k++) ((u8 *)buf)[done + k] = iobuf[boff + k];
         done += c;
     }
@@ -769,10 +771,10 @@ int mfs_vwrite(int ino, u32 off, const void *buf, u32 len) {
         if (fresh || c == 512) {
             for (int k = 0; k < 512; k++) iobuf[k] = 0;
         } else {
-            if (ata_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+            if (ata2_read_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         }
         for (u32 k = 0; k < c; k++) iobuf[boff + k] = ((const u8 *)buf)[done + k];
-        if (ata_write_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
+        if (ata2_write_sectors(DATA_LBA + phys, 1, iobuf)) return -1;
         done += c;
     }
     if (off + len > in.size) in.size = off + len;

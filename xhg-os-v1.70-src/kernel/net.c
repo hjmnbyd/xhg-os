@@ -149,6 +149,13 @@ static void udp_send(int card, const u8 *dst_ip, u16 sport, u16 dport, const u8 
     udp_send_mac(card, (const u8 *)ETH_BCAST, zero_ip, dst_ip, sport, dport, payload, plen);
 }
 
+/* v1.78：给 linuxabi 的 UDP socket 发包包装（net_dns 同款路径，广播 MAC，
+ * slirp 下网关代答）。 */
+int net_udp_send_to(const u8 dst_ip[4], u16 sport, u16 dport, const u8 *payload, u32 plen) {
+    udp_send(0, dst_ip, sport, dport, payload, plen);
+    return 0;
+}
+
 /* ---- DHCP：DISCOVER → OFFER → REQUEST → ACK ---- */
 static void dhcp_send(u8 msgtype, const u8 *req_ip, const u8 *server) {
     static u8 b[300];
@@ -1222,6 +1229,7 @@ static void net_handle(int card, u8 *frame, u32 len) {
                 tcp_recv_seg(card, ip4, ip4 + 20, iplen - 20);
         } else if (proto == 17 && len >= 14 + 20 + 8) {  /* UDP */
             const u8 *u = ip4 + 20;
+            u16 sport = ((u16)u[0] << 8) | u[1];
             u16 dport = ((u16)u[2] << 8) | u[3];
             u16 ulen = ((u16)u[4] << 8) | u[5];
             if (want_dns && dport == DNS_SPORT) {     /* DNS 回包 */
@@ -1309,6 +1317,15 @@ static void net_handle(int card, u8 *frame, u32 len) {
                     hb_print_end();
                 }
                 sched_hold(0);
+            }
+            /* v1.78：UDP socket 收包分发——内部 handler（DNS/DHCP/
+             * 聊天）不认的端口，投给开着的 SOCK_DGRAM socket，
+             * musl getaddrinfo 的回包就从这个口进来。 */
+            {
+                u32 sip = ((u32)ip4[12] << 24) | ((u32)ip4[13] << 16) |
+                          ((u32)ip4[14] << 8) | ip4[15];
+                u32 pl = (ulen > 8) ? (u32)(ulen - 8) : 0;
+                if (pl) sock_udp_deliver(sport, dport, sip, sport, u + 8, (u16)pl);
             }
         }
     } else if (type == 0x86DD && len >= 14 + 40) {    /* IPv6（只认无扩展头） */

@@ -14,7 +14,7 @@
 /* 封印扇区布局：魔数 8 字节 + 只读区长度 u32 + 保留 u32 + 指纹 32 字节 */
 /* v1.56：内核长过 200704 字节（0x38A00 起），390 落进内核镜像自身——
  * 挪到 396：内核尾（LBA 394）之后、app3（400）之前。 */
-#define XHG_SEAL_LBA   396
+#define XHG_SEAL_LBA   440    /* v1.73：内核镜像长高，封印从 396 挪来（账本 450、app3 460 之前） */
 static const char XHG_SEAL_MAGIC[8] = { 'X','H','G','S','E','A','L','1' };
 
 /* 读封印。返回 0=读到，-1=盘上没有封印（或魔数不对） */
@@ -30,9 +30,9 @@ int xhg_seal_read(u32 *ro_end_off, u8 digest[32]) {
     return 0;
 }
 
-/* 现场重算内核只读区（v1.67 起链接在 0x1000000，ro_end_off 字节）的 XHG 指纹 */
+/* 现场重算内核只读区（v1.71 起链接在 0x4000000，ro_end_off 字节）的 XHG 指纹 */
 void xhg_kernel_digest(u32 ro_end_off, u8 out[32]) {
-    xhgtx_buf((const void *)0x1000000UL, ro_end_off, out);
+    xhgtx_buf((const void *)0x4000000UL, ro_end_off, out);
 }
 
 /* 给 MFS 文件算 XHG 指纹。0=成功，-1=文件不存在，-2=读失败 */

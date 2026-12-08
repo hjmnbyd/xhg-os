@@ -10,10 +10,10 @@ extern kmain
 
 global entry64_c
 entry64_c:
-    mov rsp, 0x1504000      ; v1.67：栈跟内核搬进 16MB 区（BSS 红线 5MB：
-                            ; __bss_end ≤ 0x1500000，栈顶 0x1504000，
+    mov rsp, 0x4504000      ; v1.71：栈跟内核搬进 64MB 区（BSS 红线 5MB：
+                            ; __bss_end ≤ 0x4500000，栈顶 0x4504000，
                             ; 往下 16KB 不碰 BSS；stage2 细页表映射到
-                            ; 0x1508000。AP 栈仍在低内存 0x9F000）
+                            ; 0x4508000。AP 栈仍在低内存 0x9F000）
     mov rbp, 0
 
     call kmain              ; 进入 C 世界

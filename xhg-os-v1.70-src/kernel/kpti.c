@@ -14,10 +14,11 @@
  *   来。这几页是 supervisor-only（U/S=0），ring3 直接访问照样
  *   #PF，只是挡不住 Meltdown 式投机读——真要焊死得把入口桩
  *   挪进独立链接段，留给 v1.6x。
- * 影子页表放在 UPT（0x604000 止）与堆（0x610000 起）之间的
- *   空档 0x605000~0x608000；子进程影子放 0xC05000（pd[6] 大页
- *   里，子页表只用到 +0x5000）。v1.67：内核挪到 0x1000000 后，
- *   影子直接共享内核区三张 supervisor-only 细页表，白名单退休。
+ * 影子页表：v1.67 起内核挪进独立细页表，影子直接共享内核区
+ *   supervisor-only 细页表，白名单退休。主空间影子 v1.71 放
+ *   0x3FF0000（内核堆区顶，pd[31] 大页，supervisor 专属）；
+ *   子进程页表搬去 0x3600000（pd[27] 大页），子影子放 0x3605000
+ *   （子页表只用到 +0x5000）。
  * 切换锚点 kpti_kcr3/kpti_ucr3/kpti_scratch 由调度器维护：
  *   kpti_kcr3 = 当前地址空间的内核 CR3（进内核换它）
  *   kpti_ucr3 = 当前地址空间的影子 CR3（回用户换它）
@@ -33,18 +34,20 @@ u64 kpti_scratch = 0;
 
 u64 kpti_on = 0;             /* C 侧可读的启用开关（自检/调试用） */
 
-/* v1.67：白名单 KPT 退休。内核挪到 0x1000000（PD[8..10] 三张
- * supervisor-only 细页表，stage2 建好），影子直接共享这三张表——
+/* v1.67：白名单 KPT 退休。内核挪到 0x4000000（v1.71，PD[32..34]
+ * 三张 supervisor-only 细页表，stage2 建好），影子直接共享这三张表——
  * ring3 照样摸不到（U/S=0），GDT/IDT/TSS/栈/入口桩全在内核镜像里，
  * 一张不漏。低 2MB 用恒等大页（信箱/VGA/字体，supervisor-only）。 */
-#define SBASE_MAIN  0x605000UL   /* 主空间影子：PML4/PDPT/PD 三页 */
-#define SBASE_CHILD 0xC05000UL   /* 子空间影子：PML4/PDPT/PD 三页 */
+#define SBASE_MAIN  0x3FF0000UL     /* v1.71：主空间影子（内核堆区顶，pd[31]
+                                       supervisor 专属——0x605000 旧址已划进
+                                       用户区，程序 brk 长过来会踩影子） */
+#define SBASE_CHILD 0x3605000UL    /* v1.71：子空间影子（跟子页表住 pd[27]） */
 
 /* 给一个地址空间建影子 CR3。
  * kern_cr3 布局（主/子同构）：PML4=cr3、PDPT=cr3+0x1000、PD=cr3+0x2000。
- * 影子只抄用户区 PD 项（1/2/4/5 号：程序、副本区、mmap——共享细页表，
- * 内核改映射影子自动跟着变）；内核区（8/9/10 号）共享 stage2 的
- * supervisor-only 细页表；堆（3 号）、子页表区（6 号）不给。
+ * 影子只抄用户区 PD 项（1..26 号：整块用户区——共享细页表，
+ * 内核改映射影子自动跟着变）；内核区（32/33/34 号）共享 stage2 的
+ * supervisor-only 细页表；堆（31 号）、子页表区（27 号）不给。
  * v1.67 补课：PDPT[3]（0xC0000000+）要共享主空间的 net_pd（0x6000）——
  * LAPIC（0xFEE00000）、IOAPIC（0xFEC00000）也在这一段，中断随时打在
  * 影子 CR3 上（EOI、smp_cur_core 读 LAPIC ID），不映射就 #PF 三重
@@ -69,15 +72,36 @@ u64 kpti_build_shadow(u64 kern_cr3) {
     sPML4[0]  = (base + 0x1000) | 0x007;   /* P|RW|US */
     sPDPT[0]  = (base + 0x2000) | 0x007;   /* P|RW|US */
     sPD[0]    = 0x83UL;                    /* 低 2MB 恒等大页（信箱/VGA/字体） */
-    sPD[8]    = 0x3A000UL | 0x003;         /* 内核 0x1000000~0x1200000 */
-    sPD[9]    = 0x3B000UL | 0x003;         /* 内核 0x1200000~0x1400000 */
-    sPD[10]   = 0x3C000UL | 0x003;         /* 内核 0x1400000~0x1600000 */
-    sPD[1]    = srcPD[1];                  /* 用户 0x200000~0x400000 */
-    sPD[2]    = srcPD[2];                  /* 用户 0x400000~0x600000 */
-    sPD[4]    = srcPD[4];                  /* mmap/副本 0x800000~0xA00000 */
-    sPD[5]    = srcPD[5];                  /* mmap 0xA00000~0xC00000 */
+    sPD[32]   = 0x3D000UL | 0x003;         /* v1.73：PT 区上挪，给内核装载镜像让路 */
+    sPD[33]   = 0x3E000UL | 0x003;         /* 内核 0x4200000~0x4400000 */
+    sPD[34]   = 0x3F000UL | 0x003;         /* 内核 0x4400000~0x4600000 */
+    for (int i = 1; i <= 26; i++)          /* v1.71：整块用户区 pd[1..26] */
+        sPD[i] = srcPD[i];
+    /* v1.79 M5：B 区（0x8000000+，pd[0x40..]）也归用户区——不抄的话
+     * ring3 跑在影子 CR3 上访问 B 区全部 #PF non-present（err=6，
+     * 实测 linux6 动态 glibc 写 0x82056C8 必炸）。B 区细页表池物理
+     * 共享，pd 项装好后叶子改动影子自动可见；这里只抄 pd 项。 */
+    {
+        u64 ubhi = vm_region_b_hi();
+        for (u64 i = UB_LO >> 21; ubhi && i < (ubhi >> 21); i++)
+            sPD[i] = srcPD[i];
+    }
     sPDPT[3]  = 0x6000UL | 0x003;          /* 共享 net_pd：LAPIC/IOAPIC/网卡 MMIO */
     return base;
+}
+
+/* v1.79：B 区 pd 项变化（ub_pt_obtain 分裂 / ub_reset_large 重置）
+ * 之后把主页目录的 B 区段重抄进影子页目录。叶子 pte 在池表里
+ * 物理共享不用管；只有 pd 项（大页↔细页表切换）影子看不见。 */
+void kpti_sync_bregion(u64 kern_cr3) {
+    if (!kpti_on) return;                  /* vm_init 先于 kpti_init，开机建区时跳过 */
+    u64 ubhi = vm_region_b_hi();
+    if (!ubhi) return;                     /* -m 128M 老配置：没有 B 区 */
+    u64 base = (kern_cr3 == 0x1000UL) ? SBASE_MAIN : SBASE_CHILD;
+    u64 *sPD   = (u64 *)(base + 0x2000);
+    u64 *srcPD = (u64 *)(kern_cr3 + 0x2000);
+    for (u64 i = UB_LO >> 21; i < (ubhi >> 21); i++)
+        sPD[i] = srcPD[i];
 }
 
 u64 kpti_shadow_main(void) {

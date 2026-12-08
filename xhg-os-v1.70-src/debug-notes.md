@@ -58,3 +58,22 @@
 - 临时规避：文档写明「开机后等 10 秒再跑用户程序」；R61 部署清单同步。
 - **v1.14 结案**：以上猜测全部不成立，真因是 STAR 段选择子布局反了（见顶部 v1.14 条目）；
   「10 秒」只是程序快过第一个时钟 tick 的概率假象。「等 10 秒」规避条款作废。
+
+## v1.71 fork 三重故障破案（2026-12-06）
+- 现象：linux4（glibc_fork）一跑就重启进救援模式，连拍截屏只拍到救援界面，抓不到 panic。
+- 抓现场新招：QEMU `-d int,cpu_reset -D /tmp/qdbg.log`（run_forkdbg.sh）。救援界面是 stage2 的 10 秒倒计时，panic 根本没来得及看——日志里直接看异常序列：`v=0e e=0002 CR2=0x35fec60`（child_trampoline+0x23 的 `push rax` 写用户栈）→ 二次故障 `v=08` #DF → 三重故障 CPU Reset。pf_handler 本身会 `cli;hlt` 停机，能走到复位说明是栈坏了连处理程序都跑不了。
+- 根因：v1.71 用户区扩成 52MB（栈搬 0x35FF000、brk_max 0x35F0000），但 build_child_cr3 只给子进程建了 0x200000~0x600000 的 4MB 副本映射（v1.70 时代用户区就 4MB，栈顶 0x600000 正好盖住）。子进程用户 RSP 继承父的 ~0x35fec60，回用户态前 child_trampoline 借用户栈存 rax（v1.60 KPTI 惯用手法），一 push 就踩进没映射的 pd[26]。
+- 修复（proc.c build_child_cr3）：
+  1. pd[3..25]（0x600000~0x3400000）照抄父的 26 张细页表（恒等共享，动态程序父子共用 libc；页表各抄一份，改权限互不干扰）；
+  2. pd[26] 照抄父 UPT[25] 后，把栈 15 页（0x35F0000~0x35FF000）换成私有副本（物理 0x3B00000 起，副本区顶与内核堆之间的空地）——父子栈各自长；
+  3. 子页目录补挂 pd[28]/pd[29] 恒等大页：vm 系函数在子 CR3 下要摸 0x3B10000 起的子页表（实测 execve 路径写 0x3B10000 #PF 停机，第二课）。
+- 连带修：vm.c user_pt_for 子进程分支支持 pd[3..26]（按子页目录现查）；vm_user_reset 子进程分支重置 pd[3..25] 但不动 pd[26]（私有栈，execve 后新栈还落这些页）。
+- 教训：扩用户区这种「地基」改动，所有写死 0x600000 的假设都要全局搜一遍（fork 副本、栈顶、brk_max、USER_TOP、mmap 区）；救援界面会吃掉 panic 画面，抓内核崩溃首选 `-d int` 日志而不是截屏。
+- 复测全绿（2026-12-06）：linux4（fork/exec/wait/SIGKILL 全流程）、linuxpt（counter=10000）、busybox ls/cat、regress_v161 15 项、MFS 跨重启持久化（新开机 busybox ls / 见 hello171.txt）。
+
+## v1.89 GTK 初始化 MOZ 断言破案 = pipe(2) EMFILE（2026-12-08 16:1x~16:5x 监督轮）
+- e22 崩在 `MOZ_RELEASE_ASSERT(!NS_FAILED(rv))`（vaddr 0x6206697，行 47），调用方 0x6206679 对 0x62005b0（nsAppShell::Init 型 GTK 初始化）返回值 `test eax,eax; js` 判死。反汇编全部错误出口只有两个负值：pipe 失败→0x8007000E、fcntl 失败→0x80004005；gtk_check_version 不匹配只 unsetenv 后继续走，不背锅。
+- 定位手段：内核 LNX_PIPE/LNX_PIPE2、LNX_FCNTL 分支加串口镜像跟踪（`[pipe] ret=` / `[fcntl] cmd=`，走 -serial file: 全量落盘，比截图省事）。e23 实测：前面 pipe 成功 4 条后连续 `[pipe] ret=-24`（EMFILE）。
+- 根因：vfs.c `NPIPE=4`——全局管道槽只有 4 个，glib/GTK 先开满，nsAppShell 自唤醒管道再要就 EMFILE → rv=-0x7FFFFFF2 类失败 → MOZ 断言自杀。与 NOFILE/NFILE 同款「火狐资源池不够」系列第三案。
+- 修复：NPIPE 4→128（pipebuf 每槽约 536B，共约 68KB，BSS 红线内无压力）。e24 实测 pipe 成功 6 条零失败；e25（当班跑）firefox-bin 完整启动越过 MOZ 断言，止步 `Error: cannot open display: :0`（display 关，当班推进中）。
+- 方法论：MOZ_RELEASE_ASSERT(!NS_FAILED(rv)) 类崩溃，先反汇编被调函数枚举全部负值出口（往往只有两三个），再对嫌疑 syscall 加串口跟踪实测，比纯静态猜快得多。

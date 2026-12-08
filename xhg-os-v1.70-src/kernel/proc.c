@@ -4,30 +4,30 @@
  * exit 直接回 shell。这一版引入真正的进程：
  *   - 主程序（shell 启动的）= 42 号进程，仍跑在 shell 任务上；
  *   - fork 出的子进程各占一个调度槽，有独立内核栈、独立页表
- *     （用户区虚拟地址不变，物理页整块拷到 0x800000 起，
+ *     （用户区虚拟地址不变，物理页整块拷到 0x3700000 起，
  *      靠 CR3 切换地址空间——和真 Linux 同一个思路）；
  *   - wait 阻塞等子进程变僵尸，收尸拿退出码；
  *   - execve 换掉自己的用户程序（改写 syscall 现场直接进新程序）；
  *   - kill 发信号，致命信号在系统调用返回或时钟中断时了断进程
  *     （默认处置：没有用户态 handler，SIGKILL/SIGTERM 等都致命）。
  *
- * 内存布局（QEMU 16MB）：
- *   0x200000~0x600000  用户区（主进程物理 = 虚拟恒等映射）
- *   0x600000~0x800000  内核堆（pd[3]，所有地址空间共享）
- *   0x800000~0xC00000  子进程用户页的物理副本（一次一个）
- *   0xC00000~0xC05000  子进程页表（PML4/PDPT/PD/PT1/PT2 各 4KB）
+ * 内存布局（QEMU 128MB，v1.71）：
+ *   0x200000~0x3600000 用户区（主进程物理 = 虚拟恒等映射，52MB 整块）
+ *   0x3600000~0x3608000 子进程页表+影子（PML4/PDPT/PD/PT1/PT2 + 影子三页）
+ *   0x3700000~0x3B00000 子进程用户页的物理副本（一次一个，4MB）
+ *   0x3E00000~0x4000000 内核堆（pd[31]，所有地址空间共享）
  * ============================================================ */
 #include "kernel.h"
 
 #define NPROC_SLOTS     4
-#define USER_COPY_BASE  0x800000UL
-#define CHILD_PT_BASE   0xC00000UL
+#define USER_COPY_BASE  0x3700000UL   /* v1.71：副本区 4MB（物理上低于 KASLR 下限） */
+#define CHILD_PT_BASE   0x3600000UL   /* v1.71：子页表 5 页 + 影子 3 页 */
 #define KSTACK_SIZE     16384u
 
 static struct proc proc_table[NPROC_SLOTS];
 static struct proc *curp = 0;
 static int next_pid = 43;
-static int copy_in_use = 0;      /* 0x800000 那 4MB 副本区，一次只借一个子进程 */
+static int copy_in_use = 0;      /* 0x3700000 那 4MB 副本区，一次只借一个子进程 */
 
 static int str_eq_p(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -78,6 +78,14 @@ void *proc_by_pid(int pid) {
     return 0;
 }
 
+/* v1.83：待落账的 exe 路径——shell 在 linux_exec 前写入，
+ * proc_create_main 清账后落到新主进程档案上。
+ * v1.82 的 bug：shell 直接写 proc_cur()->exe_path，而 proc_cur()
+ * 就是主进程档案（proc_table[0]），紧接着 proc_create_main 的
+ * 清账一行把它抹了——firefox readlink 拿到空路径回 EINVAL，
+ * 照旧报 Couldn't find the application directory。 */
+char proc_pending_exe[64];
+
 /* ---- 主进程登记（linux_exec 调，重复跑 linux2 也不炸） ---- */
 void proc_create_main(void) {
     struct proc *p = &proc_table[0];
@@ -95,6 +103,15 @@ void proc_create_main(void) {
     p->exit_code = 0; p->killed_sig = 0; p->pending_sig = 0;
     p->sig_blocked = 0; p->sig_pending = 0;
     proc_cwd_set(p, "/");        /* v1.70：主进程从根目录起家 */
+    p->exe_path[0] = 0;          /* v1.82：exe 路径清账，别把上一程序的路径漏给下一个 */
+    if (proc_pending_exe[0]) {   /* v1.83：清完账再落新账（ffx 预写的路径） */
+        int pi = 0;
+        while (proc_pending_exe[pi] && pi < 63) {
+            p->exe_path[pi] = proc_pending_exe[pi]; pi++;
+        }
+        p->exe_path[pi] = 0;
+        proc_pending_exe[0] = 0; /* 一次性：落完就清，别漏给下一个程序 */
+    }
     proc_sig_reset(p);           /* v1.30：主进程 handler 全默认 */
     vfs_proc_init(p);            /* v1.19：fd 表 0/1/2 接控制台 */
     curp = p;
@@ -134,8 +151,8 @@ void proc_switch_context(void *prev, void *next) {
 static u64 build_child_cr3(void) {
     u64 pml4 = CHILD_PT_BASE, pdpt = CHILD_PT_BASE + 0x1000;
     u64 pd   = CHILD_PT_BASE + 0x2000;
-    u64 pt1  = CHILD_PT_BASE + 0x3000;   /* 用户 0x200000~0x400000 → 物理 0x800000~0xA00000 */
-    u64 pt2  = CHILD_PT_BASE + 0x4000;   /* 用户 0x400000~0x600000 → 物理 0xA00000~0xC00000 */
+    u64 pt1  = CHILD_PT_BASE + 0x3000;   /* 用户 0x200000~0x400000 → 物理 0x3700000~0x3900000 */
+    u64 pt2  = CHILD_PT_BASE + 0x4000;   /* 用户 0x400000~0x600000 → 物理 0x3900000~0x3B00000 */
     for (u64 base = CHILD_PT_BASE; base < CHILD_PT_BASE + 0x5000; base += 0x1000)
         for (int j = 0; j < 512; j++) ((u64 *)base)[j] = 0;
 
@@ -144,26 +161,72 @@ static u64 build_child_cr3(void) {
     ((u64 *)pdpt)[3] = ((u64 *)0x2000UL)[3];         /* 网卡 MMIO 段照抄父的 */
 
     u64 *PD = (u64 *)pd;
-    PD[0] = 0x83UL;                                  /* 低 2MB 恒等大页（信箱/VGA/字体） */
-    /* v1.67：内核挪到 0x1000000，三张 supervisor-only 细页表共享 */
-    PD[8]  = 0x3A000UL | 0x003;                      /* 内核 0x1000000~0x1200000 */
-    PD[9]  = 0x3B000UL | 0x003;                      /* 内核 0x1200000~0x1400000 */
-    PD[10] = 0x3C000UL | 0x003;                      /* 内核 0x1400000~0x1600000 */
+    PD[0] = 0x83UL;                                  /* 低 2MB 恒等大页（信箱/VGA/字体/UPT） */
+    /* v1.71：内核挪到 0x4000000，三张 supervisor-only 细页表共享 */
+    PD[32] = 0x3D000UL | 0x003;                      /* v1.73：PT 区上挪 */
+    PD[33] = 0x3E000UL | 0x003;                      /* 内核 0x4200000~0x4400000 */
+    PD[34] = 0x3F000UL | 0x003;                      /* 内核 0x4400000~0x4600000 */
     PD[1] = pt1 | 0x007;
     PD[2] = pt2 | 0x007;
-    PD[3] = ((u64 *)0x3000UL)[3];                    /* 内核堆（pd[3]）共享 */
-    /* v1.34 修复：子页表自己（物理 0xC00000+）在子空间也得摸得到——
-       vm_user_reset/protect 要按当前 CR3 改子页表，不共享 pd[6]
-       的大页，子进程 execve 第一步就 PAGE FAULT at C03000。 */
-    PD[6] = ((u64 *)0x3000UL)[6];
+    PD[31] = ((u64 *)0x3000UL)[31];                  /* 内核堆（pd[31]）共享 */
+    /* v1.34 修复：子页表自己（物理 0x3600000+）在子空间也得摸得到——
+       vm_user_reset/protect 要按当前 CR3 改子页表，不共享 pd[27]
+       的大页，子进程 execve 第一步就 PAGE FAULT。 */
+    PD[27] = ((u64 *)0x3000UL)[27];
+    /* v1.71 补课：子页表和栈副本搬到了 0x3B00000+（pd[29] 管段），
+       子 CR3 里也得挂上恒等大页，vm 系函数在子空间才能改到
+       自己的页表（实测 execve 路径写 0x3B10000 #PF 停机）。 */
+    PD[28] = ((u64 *)0x3000UL)[28];
+    PD[29] = ((u64 *)0x3000UL)[29];
     /* v1.34：权限位跟父进程走（W^X）——父的程序代码页只读可执行、
        数据页可写禁执行，子进程原样继承（物理页换成副本区的） */
-    u64 *pu1 = (u64 *)0x600000UL, *pu2 = (u64 *)0x601000UL;
+    u64 *pu1 = (u64 *)0x100000UL, *pu2 = (u64 *)0x101000UL;
     for (int i = 0; i < 512; i++) {
         ((u64 *)pt1)[i] = (USER_COPY_BASE + (u64)i * 0x1000) |
                           (pu1[i] & 0x8000000000000FFFUL);
         ((u64 *)pt2)[i] = (USER_COPY_BASE + 0x200000UL + (u64)i * 0x1000) |
                           (pu2[i] & 0x8000000000000FFFUL);
+    }
+
+    /* v1.71 补课：用户区扩成 52MB 后，4MB 副本只盖住 0x200000~0x600000，
+     * 而栈已搬到 0x35F0000~0x35FF000、动态程序的 libc 在 0x800000+——
+     * 子进程一回用户态就踩空（实测 child_trampoline 的 push rax 写栈页
+     * #PF，处理时二次故障 #DF 三重重启进救援）。补齐两段：
+     *   pd[3..25]（0x600000~0x3400000）：照抄父的细页表——恒等共享，
+     *     父子共用 libc 和 brk 大数据（页表各抄一份，改权限互不干扰）；
+     *   pd[26]（0x3400000~0x3600000）：照抄后把栈 15 页换成私有副本
+     *     （0x3B00000 起）——父子栈各自长，不能共用。
+     * 副本区顶 0x3B00000~0x3E00000（内核堆下面）是现成空地，内核经
+     * stage2 的恒等大页（pd[27..]）直接摸得到。 */
+    u64 *cpt = (u64 *)0x3B10000UL;               /* 24 张子 PT：pd[3..26] */
+    for (int t = 2; t <= 25; t++) {
+        u64 *src = (u64 *)(0x100000UL + (u64)t * 0x1000);    /* 父 UPT[t] */
+        u64 *dstp = cpt + (t - 2) * 512;
+        for (int j = 0; j < 512; j++) dstp[j] = src[j];
+        PD[t + 1] = (u64)dstp | 0x007;           /* P|RW|USER */
+    }
+    /* 栈 15 页拷到 0x3B00000，pd[26] 的对应项换成私有物理页（权限照抄） */
+    u64 *pt26 = cpt + 24 * 512;
+    u64 *pu26 = (u64 *)(0x100000UL + 25 * 0x1000);           /* 父 UPT[25] */
+    for (int j = 0; j < 512; j++) pt26[j] = pu26[j];
+    for (int k = 0; k < 15; k++) {
+        u64 sva = 0x35F0000UL + (u64)k * 0x1000;
+        u64 *ss = (u64 *)sva, *sd = (u64 *)(0x3B00000UL + (u64)k * 0x1000);
+        for (int j = 0; j < 512; j++) sd[j] = ss[j];
+        int idx = (int)((sva >> 12) & 0x1FF);
+        pt26[idx] = (u64)sd | (pt26[idx] & 0x8000000000000FFFUL);
+    }
+    PD[26] = (u64)pt26 | 0x007;
+    /* v1.79 M5：B 区页目录项照抄父（2MB 大页或已分裂细页表共享）——
+     * 火狐 fork 出的子进程要接着用父 mmap 进来的大块内存。
+     * 已知限制：细页表父子共用一份，改权限互相看得见（无 COW）。 */
+    {
+        u64 ubhi = vm_region_b_hi();
+        if (ubhi) {
+            u64 *par = (u64 *)0x3000UL;
+            for (u64 i = 0x8000000UL >> 21; i < (ubhi >> 21); i++)
+                PD[i] = par[i];
+        }
     }
     return pml4;
 }
@@ -306,6 +369,30 @@ long proc_do_clone(u64 flags, u64 newsp, u64 ptidp, u64 ctidp, u64 tls, u64 *fra
     return p->pid;
 }
 
+/* ---- v1.75：robust futex 清算（线程退场时调）----
+ * glibc 给每个线程登记一条 robust list（set_robust_list）：
+ * 链上挂着它锁住还没放的 futex。线程死了锁还占着，等锁的人
+ * 就永远醒不来——真内核在线程退场时代走这条链，把 futex 字的
+ * 高位打上 OWNER_DIED（0x40000000）并叫醒等待者，glibc 拿到
+ * EOWNERDEAD 自己恢复。链表在共享地址空间里，直接解引安全；
+ * 最多走 32 个防野链打转。 */
+static void proc_robust_release(struct proc *p) {
+    if (!p || !p->robust_head) return;
+    u64 head = p->robust_head;
+    u64 off = *(u64 *)(head + 8);            /* robust_list_head.futex_offset */
+    u64 node = *(u64 *)head;                 /* head.list.next */
+    for (int i = 0; i < 32 && node; i++) {
+        if (node == head) break;             /* 空链：next 指回链头 */
+        u32 *fwp = (u32 *)(node + off);
+        u32 w = *fwp;
+        if ((w & 0x3FFFFFFFUL) == (u32)p->pid) {   /* 锁主 tid 是退场线程本人 */
+            *fwp = w | 0x40000000UL;         /* FUTEX_OWNER_DIED */
+            futex_wake_addr(fwp, 1);         /* 叫醒等锁的人 */
+        }
+        node = *(u64 *)node;                 /* robust_list.next */
+    }
+}
+
 /* ---- v1.67：线程退场（noreturn）----
  * 与子进程退场的差别：没有 wait 来收尸（pthread_join 走 futex），
  * tid 指针清零唤醒 join 的人，档案槽等调度器收尸时顺手释放
@@ -313,6 +400,7 @@ long proc_do_clone(u64 flags, u64 newsp, u64 ptidp, u64 ctidp, u64 tls, u64 *fra
 void proc_thread_exit(int code) {
     struct proc *p = curp;
     if (p) {
+        proc_robust_release(p);              /* v1.75：先清算锁着没放的 futex */
         if (p->child_tidptr) {
             *(u32 *)p->child_tidptr = 0;                   /* join 的闹钟 */
             /* v1.69：join 的人真阻塞在 futex 上了，得点名叫醒 */
@@ -338,6 +426,7 @@ void proc_kill_threads(void) {
     for (int i = 1; i < NPROC_SLOTS; i++) {
         struct proc *p = &proc_table[i];
         if (p->used && p->is_thread && p->tgid == mainp->pid) {
+            proc_robust_release(p);          /* v1.75：收全家时也清算 robust 锁 */
             if (p->child_tidptr) {
                 *(u32 *)p->child_tidptr = 0;
                 futex_wake_addr(p->child_tidptr, 1);   /* v1.69：叫醒 join 的人 */

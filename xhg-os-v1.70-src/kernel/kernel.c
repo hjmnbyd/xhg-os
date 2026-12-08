@@ -52,16 +52,22 @@ void kmain(void) {
     printf("Type 'help' for commands.\n");
 
     /* v1.64：销账——健康走到这里说明全部初始化都过了。之前每次
-       开机 stage2 都在账本（LBA 398）记一笔「尝试中」，半路崩了
-       就销不了账，下次开机自动进修复模式（用户定的规矩：第一次
-       进不去，第二次进修复）。这里把账清零，下次正常开机。 */
+       开机 stage2 都在账本记一笔「尝试中」，半路崩了就销不了账，
+       下次开机自动进修复模式（用户定的规矩：第一次进不去，第二次
+       进修复）。这里把账清零，下次正常开机。
+       v1.74.1 重大修复：账本 LBA 必须与 stage2/rescue 的 450 一致。
+       v1.73 时代内核只有 386 扇区，旧账本位 LBA 398 在镜像后的空档，
+       写那里没事；v1.74 内核长到 394 扇区（LBA 9~402），LBA 398 落进
+       镜像体内——每次健康开机销账，反而把软盘上自己的镜像踩 4 字节，
+       下次开机 stage2 体检必挂、永久进救援（v1.74 夜班引导悬案真凶）。
+       教训：账本位置是全系统约定，改一处必须三处同改。 */
     {
         static u8 flagbuf[512];
         for (int i = 0; i < 512; i++) flagbuf[i] = 0;
         *(u32 *)(flagbuf + 0) = 0x58475358u;   /* 账本 magic，与 stage2 相约 */
         *(u32 *)(flagbuf + 4) = 0;             /* fail_count = 0 */
-        if (ata_write_sectors(398, 1, flagbuf))
-            printf("[boot] warn: cannot clear boot flag (LBA 398).\n");
+        if (ata_write_sectors(450, 1, flagbuf))
+            printf("[boot] warn: cannot clear boot flag (LBA 450).\n");
     }
 
     console_set_color(0x0F);

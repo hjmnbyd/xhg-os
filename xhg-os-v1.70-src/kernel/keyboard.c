@@ -49,6 +49,13 @@ int kbd_getchar(void) {
     return c;
 }
 
+/* v1.76：非消耗查询——队列里有没有键。poll/select 的控制台
+ * 就绪判定用它（以前控制台恒「就绪」，select 空转；现在有键
+ * 才醒，没键真睡）。 */
+int kbd_avail(void) {
+    return q_tail != q_head;
+}
+
 /* 点灯：先发 0xED 命令，键盘会回 0xFA ACK，ACK 到了再补灯位字节 */
 static void update_led(void) {
     outb(0x60, 0xED);

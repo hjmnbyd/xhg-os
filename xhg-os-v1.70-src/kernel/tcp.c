@@ -468,6 +468,13 @@ int tcp_ready(void) {
     return rcv_len > 0 || remote_fin;
 }
 
+/* ---- v1.77：select/poll 写就绪——连接建立且对方没说再见就可写。
+ * 此前写就绪复用 tcp_ready（纯读语义），连接刚建立时收缓冲空，
+ * select 等可写的程序（links）永远等不到就绪，请求发不出去。 */
+int tcp_writable(void) {
+    return ts == TS_ESTABLISHED && !remote_fin;
+}
+
 /* ---- v1.68：服务器模式三件套 ----
  * accept_pending：监听中的 fd 现在能不能 accept（客人握手完了
  * 在门口等着）。poll/epoll 对监听 fd 的 POLLIN 就是问这个。

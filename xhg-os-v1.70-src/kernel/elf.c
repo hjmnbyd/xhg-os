@@ -8,7 +8,7 @@
 #include "kernel.h"
 
 #define USER_BASE 0x200000UL    /* 用户程序区起点 */
-#define USER_TOP  0x600000UL    /* v1.13：扩到 6MB（0x200000~0x600000，页表已开 USER 位） */
+#define USER_TOP  0x3600000UL   /* v1.71：用户区整块 52MB（0x200000~0x3600000） */
 
 u64 elf_brk_end;     /* 装载后记录：bss 结尾（brk 起点） */
 u64 elf_phdr_va;     /* 装载后记录：程序头表地址（auxv 用） */
@@ -88,6 +88,16 @@ u64 elf_load(const u8 *img) {
  * ============================================================ */
 static u8 bounce[8192];      /* 16 扇区弹跳缓冲（内核数据区） */
 
+/* v1.79：ELF 源盘选择。0=主通道主盘（默认），1=主通道从盘，
+   2=副通道主盘（/ffx/ 火狐仓）。shell 的 ffx 命令装 firefox-bin
+   前置 2，装完清回 0。走全局而不是改一串函数签名，动静最小。 */
+int elf_src_disk = 0;
+
+/* v1.81：PIE 主程序装载基址。firefox-bin 是 ET_DYN，段 vaddr 从
+   0 起；装到 16MB 处（用户区内、ld.so 的 INTERP_BASE 8MB 上方，
+   互不踩）。brk/mmap 起点都按装载后的绝对地址推，天然错开。 */
+#define PIE_LOAD_BASE 0x1000000UL
+
 static long stream_read_d(u32 lba, u64 off, u8 *dst, u64 n, int slave);
 static long stream_read(u32 lba, u64 off, u8 *dst, u64 n) { return stream_read_d(lba, off, dst, n, 0); }
 static u64 load_segments_sl(u32 lba, const struct elf_ehdr *eh, u64 base, u64 lo, u64 hi, int slave);
@@ -96,6 +106,9 @@ static long load_segments(u32 lba, const struct elf_ehdr *eh, u64 base, u64 lo, 
 /* 从 lba+offset 处把文件字节流式搬进 dst（走弹跳缓冲，不要求
    目的地对齐），最多 n 字节。返回搬了多少，负数 = 读盘失败。 */
 static long stream_read_d(u32 lba, u64 off, u8 *dst, u64 n, int slave) {
+    /* v1.79：disk3 火狐仓——ffstore_read 自带流式弹跳，直接整段交给他 */
+    if (elf_src_disk == 2)
+        return ffstore_read(lba, off, dst, (u32)n) < 0 ? -1 : (long)n;
     u64 done = 0;
     while (done < n) {
         u32 sec = lba + (u32)((off + done) / 512);
@@ -136,7 +149,8 @@ static u64 load_segments_sl(u32 lba, const struct elf_ehdr *eh, u64 base, u64 lo
 u64 elf_load_disk_sl(u32 lba, int slave);
 u64 elf_load_disk_sl(u32 lba, int slave) {
     static u8 hdr[2048];
-    if (slave ? ata2_read_sectors(lba, 4, hdr) : ata_read_sectors(lba, 4, hdr)) return 0;     /* 头 + 程序头表 */
+    if (elf_src_disk == 2) { if (ffstore_read(lba, 0, hdr, 2048) < 0) return 0; }
+    else if (slave ? ata2_read_sectors(lba, 4, hdr) : ata_read_sectors(lba, 4, hdr)) return 0;     /* 头 + 程序头表 */
 
     const struct elf_ehdr *eh = (const struct elf_ehdr *)hdr;
     if (eh->ident[0] != 0x7F || eh->ident[1] != 'E' ||
@@ -172,7 +186,16 @@ u64 elf_load_disk_sl(u32 lba, int slave) {
         break;
     }
 
-    u64 max_end = load_segments_sl(lba, eh, 0, USER_BASE, USER_TOP, slave);
+    /* v1.81：PIE 主程序（ET_DYN + PT_INTERP，如 firefox-bin）——
+       段 vaddr 全从 0 起，跟 ld.so 一样按 ET_DYN 装到固定基址。
+       ET_EXEC（普通 gcc 程序）仍按原样 base=0 装载。 */
+    u64 pbase = 0;
+    if (eh->type == 3) {
+        if (!elf_has_interp) return 0;   /* ET_DYN 没解释器 = 共享库，不收 */
+        pbase = PIE_LOAD_BASE;
+    }
+
+    u64 max_end = load_segments_sl(lba, eh, pbase, USER_BASE, USER_TOP, slave);
     if (!max_end) return 0;
 
     elf_brk_end = max_end;
@@ -181,10 +204,10 @@ u64 elf_load_disk_sl(u32 lba, int slave) {
     p = hdr + eh->phoff;
     for (int i = 0; i < eh->phnum; i++, p += eh->phentsize) {
         const struct elf_phdr *ph = (const struct elf_phdr *)p;
-        if (ph->type == 1) { elf_phdr_va = ph->vaddr + eh->phoff; break; }
+        if (ph->type == 1) { elf_phdr_va = pbase + ph->vaddr + eh->phoff; break; }
     }
     elf_phnum = eh->phnum;
-    return eh->entry;
+    return pbase + eh->entry;
 }
 
 /* ============================================================
@@ -195,7 +218,8 @@ u64 elf_load_disk_sl(u32 lba, int slave) {
  * ============================================================ */
 u64 elf_load_interp(u32 lba, u64 base) {
     static u8 ihdr[2048];
-    if (ata_read_sectors(lba, 4, ihdr)) return 0;
+    if (elf_src_disk == 2) { if (ffstore_read(lba, 0, ihdr, 2048) < 0) return 0; }
+    else if (ata_read_sectors(lba, 4, ihdr)) return 0;
     const struct elf_ehdr *eh = (const struct elf_ehdr *)ihdr;
     if (eh->ident[0] != 0x7F || eh->ident[1] != 'E' ||
         eh->ident[2] != 'L'  || eh->ident[3] != 'F') return 0;

@@ -168,6 +168,14 @@ int gfx_fb_test(void) {
     return r == 0x1A2B3C4Du;
 }
 
+/* v1.76：帧缓冲物理地址（/dev/fb0 的 mmap 用）。
+ * stage2 存在 0x5800 的 VBE stash 里，gfx_init 已映射进内核。 */
+u32 gfx_fb_phys(void) {
+    struct vbe_stash *v = (struct vbe_stash *)0x5800UL;
+    if (!gfx_ok || v->fb_phys == 0) return 0;
+    return v->fb_phys;
+}
+
 void gfx_init(void) {
     struct vbe_stash *v = (struct vbe_stash *)0x5800UL;
     if (v->fb_phys == 0) return;             /* stage2 没拿到 VBE */
@@ -216,4 +224,36 @@ void gfx_init(void) {
             for (int b = 0; b < 5; b++)
                 gfx_pal[100 + r * 25 + g * 5 + b] =
                     ((u32)lv[r] << 16) | ((u32)lv[g] << 8) | (u32)lv[b];
+}
+
+/* ============================================================
+ * v1.74：fbdev——用户态图形入口（XHG 500 号系统调用的后端）
+ * 用户程序不直接摸显存（KPTI + 用户区恒等映射都容不下 8MB
+ * 显存地址），改走「内核代拷」：程序在自己的内存里把一帧
+ * 画好，一个 blit 系统调用整块搬上屏。设备分辨率 1920x1080
+ * 32 位色，pitch = 7680 字节。
+ * ============================================================ */
+
+/* 设备分辨率与行距（真实像素，不是逻辑像素） */
+void gfx_dev_info(u32 *w, u32 *h, u32 *pitch_bytes) {
+    if (w) *w = gfx_ok ? (u32)(gfx_w * gfx_scale) : 0;
+    if (h) *h = gfx_ok ? (u32)(gfx_h * gfx_scale) : 0;
+    if (pitch_bytes) *pitch_bytes = gfx_ok ? (u32)pitch_px * 4 : 0;
+}
+
+/* 用户帧整块上屏：src 每行 w 个像素（紧凑排列），拷到 (x,y)。
+ * 越界部分裁掉，返回 0 = 有点上屏，-1 = 没画。 */
+int gfx_blit(int x, int y, int w, int h, const u32 *src) {
+    if (!gfx_ok || !src || w <= 0 || h <= 0) return -1;
+    int fbw = gfx_w * gfx_scale, fbh = gfx_h * gfx_scale;
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > fbw ? fbw : x + w;
+    int y1 = y + h > fbh ? fbh : y + h;
+    if (x0 >= x1 || y0 >= y1) return -1;
+    for (int r = y0; r < y1; r++) {
+        const u32 *s = src + (long)(r - y) * w + (x0 - x);
+        u32 *d = fb + (long)r * pitch_px + x0;
+        for (int c = x0; c < x1; c++) *d++ = *s++;
+    }
+    return 0;
 }

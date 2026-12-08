@@ -7,7 +7,7 @@
  *   0x5818 启动盘号(0x80 主/0x81 从)   0x581C 期望校验和
  *   0x5820 实得校验和                  0x5824 连续失败次数
  *   0x582C 主内核文件字节数
- * 账本扇区 LBA 398：+0 magic +4 fail_count +8/+12 期望/实得 +16 原因码
+ * 账本扇区 LBA 450（v1.73 挪位）：+0 magic +4 fail_count +8/+12 期望/实得 +16 原因码
  * ============================================================ */
 
 typedef unsigned char  u8;
@@ -61,7 +61,7 @@ static inline void io_delay(void)     { outb(0x80, 0); }
 
 /* ---------- 账本 ---------- */
 #define STAT_MAGIC   0x58475358u
-#define STAT_LBA     398u
+#define STAT_LBA     450u   /* v1.73：账本让位内核镜像，从 398 挪来 */
 #define STAT_EXP     8u
 #define STAT_ACT     12u
 #define STAT_REASON  16u
@@ -261,11 +261,22 @@ static void cmd_clear(void) {
 }
 
 static void cmd_boot(void) {
-    rputs("trying normal boot...\n");
+    /* v1.77 修复：旧版直接 jmp 0x4000000——救援路径（boot_rescue）
+       回主路时跳过了 stage2 的「内核拷到物理 P + 挂 PD[32..34] 细
+       页表」整段，v1.71 KASLR 后该虚拟地址只落到 PD[32] 恒等大页
+       （物理 64MB），那里没有内核镜像，取指落空必卡死（实测：
+       clear+boot 卡 "trying normal boot..."，冷启动正常）。
+       改为：销账 + 硬复位，冷启动走 stage2 正常引导——体检过
+       内核自己销账，体检不过自动回救援台，语义闭环。 */
+    rputs("trying normal boot (reboot into fresh path)...\n");
+    if (stat_load() == 0) {
+        *(u32 *)(sbuf + 4) = 0;
+        *(u32 *)(sbuf + STAT_REASON) = 0;
+        stat_save();
+    }
     for (volatile int i = 0; i < 1000000; i++) { }
-    /* v1.67：内核链接基址挪到 0x1000000（stage2 已建好 PD[8..10]
-       细页表并搬到随机物理 P），跳虚拟门牌，不再跳装载地址 */
-    asm volatile("jmp 0x1000000");
+    outb(0x64, 0xFE);
+    for (;;) asm volatile("hlt");
 }
 
 static void cmd_rb(void) {

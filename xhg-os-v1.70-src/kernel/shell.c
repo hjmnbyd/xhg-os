@@ -495,6 +495,12 @@ void hb_print_end(void) {
     }
 }
 
+/* v1.77：fb 图形程序（links 等）open /dev/fb0 时自动静音、
+ * 全部关掉时解除——和 edit 的手动置位共用同一把闸。 */
+void hb_set_quiet(int on) {
+    hb_quiet = on;
+}
+
 static int str_eq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
     return *a == *b;
@@ -970,6 +976,7 @@ static void run_cmd(char *line) {
             printf("　　　linux13（glibc 终端模式：不回显/逐字符/Ctrl+C）\n");
             printf("　　　linux14（glibc dlopen：运行时加载插件）\n");
             printf("　　　linuxsch（glibc 调度器演示：wait4 真等 + futex 点名唤醒）\n");
+            printf("　　　linuxff（glibc 火狐地基验收：robust futex/inotify/memfd）\n");
             printf("　　　（linux 系列和 busybox 都要 su 1000：核心服务身份）\n");
             printf("　　　export NAME=value / env（环境变量）\n");
             printf("　　　busybox <工具> [参数]（musl 工具箱：busybox ls /）\n");
@@ -1415,6 +1422,73 @@ static void run_cmd(char *line) {
         linux_interp_base = INTERP_BASE;   /* AT_BASE 告诉 ld.so 自己在哪 */
         printf("loading dynamic glibc program (ld.so does the linking)...\n");
         linux_exec(ientry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "linuxm")) {
+        /* v1.72：系统级 glibc 运行时验收——程序 DT_NEEDED 同时带
+           libc.so.6 和 libm.so.6，ld.so 按库搜索路径把两个库都找齐。
+           libm 命中 vfs libtab（/lib 任意路径按文件名认领）。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGMATH_LBA);
+        if (!entry) { printf("linuxm: bad or unsupported ELF\n"); return; }
+        if (!elf_has_interp) {
+            printf("linuxm: not a dynamic ELF (no PT_INTERP)\n");
+            return;
+        }
+        printf("interp: %s\n", elf_interp_path);
+        u64 ientry = elf_load_interp(RAW_LD_LBA, INTERP_BASE);
+        if (!ientry) { printf("linuxm: interp load failed\n"); return; }
+        linux_prog_entry = entry;
+        linux_interp_base = INTERP_BASE;
+        printf("loading dynamic program (libc + libm via search path)...\n");
+        linux_exec(ientry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "ffx") || (line[0]=='f'&&line[1]=='f'&&line[2]=='x'&&line[3]==' ')) {
+        /* v1.79：从 disk3 火狐仓装 firefox-bin。主程序和 ld.so 都在
+           仓里（/ffx/ 表驱动），elf_src_disk=2 让 elf.c 走 ffstore
+           流读；库的运行期 open 由 vfs 的 /ffx/ 分支接。
+           v1.81：真 argv——argv[0]=/ffx/firefox-bin（firefox 靠它找
+           dependentlibs.list），参数默认 --version（M6a：动态链接 +
+           main 启动，不开显示不碰 X）。 */
+        if (!compat_uid_ok()) return;
+        {
+            struct ff_ent *e = ffstore_lookup("/ffx/firefox-bin");
+            if (!e) { printf("ffx: firefox-bin not in ffstore (disk3 packed?)\n"); return; }
+            elf_src_disk = 2;
+            u64 entry = elf_load_disk_sl(e->lba, 0);
+            if (!entry) { elf_src_disk = 0; printf("ffx: bad or unsupported ELF\n"); return; }
+            if (!elf_has_interp) { elf_src_disk = 0; printf("ffx: not a dynamic ELF (no PT_INTERP)\n"); return; }
+            printf("interp: %s\n", elf_interp_path);
+            struct ff_ent *le = ffstore_lookup("/ffx/lib64/ld-linux-x86-64.so.2");
+            if (!le) { elf_src_disk = 0; printf("ffx: ld-linux not in ffstore\n"); return; }
+            u64 ientry = elf_load_interp(le->lba, INTERP_BASE);
+            elf_src_disk = 0;
+            if (!ientry) { printf("ffx: interp load failed\n"); return; }
+            linux_prog_entry = entry;
+            linux_interp_base = INTERP_BASE;
+            /* v1.81：真 argv。带参数就透传（ffx --version / ffx -h），
+               不带默认 --version。 */
+            linux_argv[0] = "/ffx/firefox-bin";
+            linux_argv[1] = (arg && *arg) ? arg : "--version";
+            linux_argc = 2;
+            /* v1.82：exe 路径记账——firefox-bin 靠 readlink("/proc/self/exe")
+               定位应用目录（argv[0] 骗不过它），内核必须替它答上来。
+               v1.83：改写 pending 账本——直接写 proc_cur()->exe_path 会被
+               linux_exec → proc_create_main 的清账一行抹掉（写早了）。 */
+            {
+                const char *ep = "/ffx/firefox-bin";
+                int ei = 0;
+                for (; ep[ei] && ei < 62; ei++) proc_pending_exe[ei] = ep[ei];
+                proc_pending_exe[ei] = 0;
+            }
+            /* v1.84：HOME 环境变量——v6 实测 firefox-bin 过了 XPCOM
+               装库（NFILE 512 生效），下一堵点是 "Could not determine
+               HOME directory" exit 1：glibc 侧 getenv("HOME") 拿不到。
+               用户 export 过就用用户的，没设过才补。 */
+            if (!linux_env_get("HOME")) linux_env_set("HOME", "/ffx");
+            printf("loading firefox-bin from disk3 (%u bytes, ld.so does the linking)...\n", e->size);
+            linux_exec(ientry, elf_brk_end, elf_phdr_va, elf_phnum);
+            linux_argc = 0;
+        }
         return;
     } else if (str_eq(line, "linux7")) {
         /* v1.21：网络验收——glibc 程序里 socket/connect/send/recv。
@@ -2062,6 +2136,79 @@ static void run_cmd(char *line) {
         printf("loading glibc syscall+procfs demo...\n");
         linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
         return;
+    } else if (str_eq(line, "linux17")) {
+        /* v1.73：调用表对齐真 Linux 验收——修错号 + 373 号全覆盖，
+           21 项全过打 ALL v173 done、退出码 73。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGV173_LBA);
+        if (!entry) { printf("linux17: bad or unsupported ELF\n"); return; }
+        printf("loading glibc syscall-table demo...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "bench")) {
+        /* v1.74：性能基准——syscall/memcpy/fork/pthread/malloc 五项，
+           动态 glibc 程序，给以后优化留把尺子。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGBENCH_LBA);
+        if (!entry) { printf("bench: bad or unsupported ELF\n"); return; }
+        printf("loading glibc benchmark...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "gdemo")) {
+        /* v1.74：fbdev 图形验收——500 号系统调用查询+blit，
+           用户态画渐变/彩条/圆环上屏，退出码 21。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGGFX_LBA);
+        if (!entry) { printf("gdemo: bad or unsupported ELF\n"); return; }
+        printf("loading glibc gfx demo...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "memtest")) {
+        /* v1.74 山②：内存管理验收——匿名 mmap/文件映射/malloc 大块
+           + realloc(mremap)，全过退出码 42。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGMEM_LBA);
+        if (!entry) { printf("memtest: bad or unsupported ELF\n"); return; }
+        printf("loading glibc mem test...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "linuxff")) {
+        /* v1.75 山③：火狐地基 syscall 验收——robust futex
+           （EOWNERDEAD）/inotify 三件套/memfd 共享映射，
+           全过打 ff done、退出码 42。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGFF_LBA);
+        if (!entry) { printf("linuxff: bad or unsupported ELF\n"); return; }
+        printf("loading glibc firefox-foundation test...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "linuxwg")) {
+        /* v1.75 山④：widget 地基验收——fbdev 表面+窗口+8x8 文字
+           +键盘鼠标事件循环，ESC 退出 code 42。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGWG_LBA);
+        if (!entry) { printf("linuxwg: bad or unsupported ELF\n"); return; }
+        printf("loading glibc widget demo...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "fbtest")) {
+        /* v1.76 山⑤：/dev/fb0 帧缓冲设备验收——open/ioctl 两问
+           /mmap 显存/画渐变+白框+红条/读回采样点，全过 exit 42。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGFB_LBA);
+        if (!entry) { printf("fbtest: bad or unsupported ELF\n"); return; }
+        printf("loading glibc fbdev test...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
+    } else if (str_eq(line, "ffxtest")) {
+        /* v1.79：disk3 火狐文件仓验收——glibc 文件 API 打 /ffx/ 路径，
+           stat/read/pread/全扫校验/ELF 魔数/unlink 拒绝，全过 ALL DONE。 */
+        if (!compat_uid_ok()) return;
+        u64 entry = elf_load_disk(LINUX_PROGFFX_LBA);
+        if (!entry) { printf("ffxtest: bad or unsupported ELF\n"); return; }
+        printf("loading glibc ffstore test...\n");
+        linux_exec(entry, elf_brk_end, elf_phdr_va, elf_phnum);
+        return;
     } else if (str_eq(line, "desktop")) {
         /* v1.7：antiX 风格图形桌面（鼠标 + 图标 + 时钟工具条） */
         desktop_run();
@@ -2484,7 +2631,7 @@ static const char *cmd_tab[] = {
     "lang", "py", "whoami", "su", "exit", "passwd", "pwinfo", "post",
     "xhgsum", "tls13", "tls13h", "https", "wxtest", "ai", "cloud",
     "aiagent", "wall", "alias", "beep", "edit", "linuxpt", "linuxep",
-    "linuxserv", "linuxpoll", "linuxevt", "linuxtfd", "linuxsch", 0
+    "linuxserv", "linuxpoll", "linuxevt", "linuxtfd", "linuxsch", "linux17", "bench", "gdemo", "memtest", "linuxff", "linuxwg", "fbtest", "ffx", "ffxtest", 0
 };
 
 static void tab_complete(void) {

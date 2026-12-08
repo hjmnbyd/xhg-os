@@ -10,12 +10,13 @@
 
 /* v1.16：堆从 64KB 静态数组搬到固定地址 0x600000（用户区顶上、pd[3] 那 2MB），
    大小 2MB。stage2 建页表时把前 1GB 全铺了 2MB 大页（P|RW），
-   vm_init 只给 pd[1]/pd[2]（用户区 0x200000~0x600000）加了 USER 位，
-   pd[3] 这段保持内核专属——正好拿来当堆，不用改页表。
-   注意：QEMU 只给了 16MB 内存，堆顶 0x800000 = 8MB，安全。
+   vm_init 只给用户区加了 USER 位，这段保持内核专属——正好拿来当堆。
    v1.34：堆起点挪到 0x610000——前面 4 页（0x600000~0x610000）
-   让给用户区细页表（vm.c 的 W^X），堆缩到约 1.94MB。 */
-#define HEAP_BASE  0x610000UL
+   让给用户区细页表（vm.c 的 W^X），堆缩到约 1.94MB。
+   v1.71：用户区要扩成整块 0x200000~0x3600000（52MB），brk 从程序区
+   一路往上长，不能被堆卡腰——堆整体搬去 0x3E00000（pd[31]，KASLR
+   下限 0x4000000 正下方），大小不变。 */
+#define HEAP_BASE  0x3E00000UL
 #define HEAP_SIZE  (0x1F0000u)
 #define HDR_MAGIC  0xA55A5AA5u
 #define TAIL_MAGIC 0x5AA5A55Au

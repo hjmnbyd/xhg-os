@@ -88,42 +88,46 @@ start:
     ; v1.42：内核 168036 字节排到 0x312C4，320 扇区（盖到 0x30000）又差
     ; 4.6KB——v1.18/v1.33 的坑第四回。补第六段到 0x38000
     ; （0x38000-0x8200 = 196KB，内核长到 196KB 之前都够用）。
-    mov word [dap_seg], 0x3000
-    mov word [dap_off], 0x0000       ; 线性 0x30000-0x37FFF
-    mov dword [dap_lba], 321
+    ; v1.73：内核长高（系统调用表对齐真 Linux），装载镜像上限从
+    ; 0x39400 扩到 0x3D000（内核页表区从 0x3A000 挪到 0x3D000~0x40000）。
+    ; 引导扇区 512 字节装不下一段一段的手写块了，第六段起改查表循环：
+    ; 第六段 LBA 321~384 → 0x30000~0x37FFF；第七、八段（各 5 扇区）
+    ; LBA 385~394 → 0x38000~0x393FF；第九、十段（各 15 扇区）
+    ; LBA 395~424 → 0x39400~0x3CFFF。内核尾之后的多余字节进 BSS，
+    ; 无害；封印（LBA 440）、账本（450）、app3（460）都不在装载范围。
+    mov si, blk_tab
+.blk_loop:
+    mov ax, [si]                     ; count
+    mov [dap_count], ax
+    mov ax, [si+2]                   ; seg
+    mov [dap_seg], ax
+    mov ax, [si+4]                   ; off
+    mov [dap_off], ax
+    mov ax, [si+6]                   ; lba 低 16 位
+    mov [dap_lba], ax
+    mov word [dap_lba+2], 0
+    push si
     mov si, dap
     mov ah, 0x42
     mov dl, [bootdrv]
     int 0x13
     jc disk_fail
-    ; v1.54：内核 196708 字节，__ro_end 正好 0x38000，.data 尾巴 612 字节
-    ; 排到 0x38000~0x38264——第六段盖不到，stage2 一跳就卡死（坑第五回）。
-    ; 补第七段：只装 5 个扇区（LBA 385~389 → 0x38000~0x389FF），
-    ; LBA 390 是 XHG 封印，多装会把封印字节灌进 BSS——千万别贪多。
-    mov word [dap_count], 5
-    mov word [dap_seg], 0x3800
-    mov word [dap_off], 0x0000       ; 线性 0x38000-0x389FF
-    mov dword [dap_lba], 385
-    mov si, dap
-    mov ah, 0x42
-    mov dl, [bootdrv]
-    int 0x13
-    jc disk_fail
-    ; v1.56：内核 200804 字节排到 0x39264——第七段（盖到 0x389FF）又差
-    ; 2.6KB，stage2 一跳就跑飞（坑第六回）。补第八段：LBA 390~394
-    ; → 0x38A00~0x393FF（内核尾 + 少量零字节进 BSS，无害）。
-    ; XHG 封印已挪到 LBA 396，不在装载范围——千万别贪多。
-    mov word [dap_count], 5
-    mov word [dap_seg], 0x3800
-    mov word [dap_off], 0x0A00       ; 线性 0x38A00-0x393FF
-    mov dword [dap_lba], 390
-    mov si, dap
-    mov ah, 0x42
-    mov dl, [bootdrv]
-    int 0x13
-    jc disk_fail
+    pop si
+    add si, 8
+    cmp si, blk_end
+    jb .blk_loop
 
     jmp 0x0000:0x8000            ; 交给第二阶段
+
+; v1.73：装载段参数表（count, seg, off, lba）——内核尾之后的
+; 扇区（封印/账本/app3）一律不装，别把盘上别的字节灌进内存。
+blk_tab:
+    dw 64, 0x3000, 0x0000, 321       ; 0x30000-0x37FFF
+    dw 5,  0x3800, 0x0000, 385       ; 0x38000-0x389FF
+    dw 5,  0x3800, 0x0A00, 390       ; 0x38A00-0x393FF
+    dw 15, 0x3800, 0x1400, 395       ; 0x39400-0x3B1FF
+    dw 15, 0x3800, 0x3200, 410       ; 0x3B200-0x3CFFF
+blk_end:
 
 disk_fail:
     ; v1.64：报原因——哪一段没读出来，打在屏幕上（512 字节装不下

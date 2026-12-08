@@ -5,8 +5,9 @@
 # QEMU 用离线包装（沙箱重置后也能跑，见 /root/workspace/qemu-offline.sh）
 QEMU=/root/workspace/qemu-offline.sh
 [ -x /usr/bin/qemu-system-x86_64 ] && QEMU=qemu-system-x86_64
-$QEMU -cpu core2duo -m 32M -smp 2 -icount shift=10,sleep=on \
+$QEMU -cpu core2duo -m 128M -smp 2 -icount shift=10,sleep=on \
   -netdev user,id=n0 -device e1000,netdev=n0,romfile= \
   -drive format=raw,file="$(dirname "$0")/boot/floppy.img" \
   -drive format=raw,file="$(dirname "$0")/boot/disk2.img" \
+  -drive format=raw,file="$(dirname "$0")/boot/disk3.img" \
   -display none -monitor unix:/tmp/qmon,server,nowait

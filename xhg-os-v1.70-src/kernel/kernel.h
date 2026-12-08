@@ -16,6 +16,8 @@ void console_set_color(char color);
 void console_putc(char c);
 void console_puts(const char *s);
 void printf(const char *fmt, ...);
+void serial_puts(const char *s);   /* v1.85 调试：COM1 串口镜像（-serial file: 落盘） */
+void serial_putint(int v);
 void console_hold(int on);       /* 1=暂停打印（画图时别往画面上糊字） */
 int  console_midrow(void);       /* 光标停在一行中间=1（别的任务好另起一行） */
 void console_capture(char *buf, int cap);   /* v1.1：打印改写进管道缓冲区 */
@@ -42,6 +44,9 @@ void gfx_scroll(int n);         /* 整屏上滚 n 个逻辑像素行 */
 void gfx_save_rect(int x, int y, int w, int h, u32 *out);      /* 抠一块背景 */
 void gfx_restore_rect(int x, int y, int w, int h, const u32 *in); /* 贴回去 */
 u32  gfx_readpixel(int x, int y);  /* v1.53：读一个逻辑像素（0xRRGGBB），投屏用 */
+void gfx_dev_info(u32 *w, u32 *h, u32 *pitch_bytes);  /* v1.74：设备分辨率/行距（fbdev 查询用） */
+u32  gfx_fb_phys(void);                   /* v1.76：帧缓冲物理地址（/dev/fb0 mmap 用） */
+int  gfx_blit(int x, int y, int w, int h, const u32 *src); /* v1.74：用户帧整块上屏（fbdev 后端） */
 
 /* ---- v1.8 中文字库（font_cn.c 生成）：12 宽 x 13 高点阵，
    每行 12 位打包成 2 字节；桌面 v1.10 起也用它画汉字 ---- */
@@ -73,6 +78,14 @@ void default_handler(u64 *sp, int has_ec); /* v1.13：兜底异常（#UD 等）�
 void vm_user_reset(void);                  /* 全部解锁回默认（换程序前调） */
 void vm_user_reset_range(u64 va, u64 len); /* 区间解锁（装 ld.so 等局部清场用） */
 void vm_user_protect(u64 va, u64 len, int x, int w);  /* 按段上锁 */
+void vm_user_remap_phys(u64 va, u64 len, u64 phys);   /* v1.75：用户页重映射到指定物理页（memfd 共享映射） */
+/* ---- v1.79 M5：用户区 B（KASLR 窗口之上，-m 1G 起用） ----
+ * 宏定义放公共头：kpti.c 的影子同步也要用同一套边界。 */
+#define UB_LO      0x8000000UL    /* B 区底：KASLR 窗口顶（128MB） */
+#define UB_HI_MAX  0x3E000000UL   /* B 区顶：992MB（顶部留池和备用） */
+#define UB_PTPOOL  0x3F000000UL   /* B 区细页表池（1GB 顶之前，16MB 空地） */
+#define UB_PTPOOL_N  512          /* 池上限：B 区满打满算 432 张，留富余 */
+u64  vm_region_b_hi(void);                 /* B 区顶（0=未启用；-m 1G 时 0x3E000000） */
 
 /* ---- smp.c：SMP 多核地基（v1.62）+ IOAPIC/每核调度（v1.63） ---- */
 void smp_init(void);       /* LAPIC + MADT 数核 + AP 蹦床唤醒（kmain 调一次） */
@@ -126,6 +139,7 @@ void tls13_set_sink(int (*fn)(void *, const u8 *, u32), void *ctx);
 /* ---- keyboard.c ---- */
 void kb_handler(void);
 int  kbd_getchar(void);          /* 无按键返回 -1；1=↑ 2=↓ */
+int  kbd_avail(void);            /* v1.76：非消耗查询——队列里有没有键（poll/select 控制台就绪用） */
 
 /* ---- mm.c：简单内存分配器 ---- */
 void mm_init(void);
@@ -171,6 +185,20 @@ int ata_read_sectors(u32 lba, u32 count, u8 *buf);         /* 0 成功 */
 int ata_write_sectors(u32 lba, u32 count, const u8 *buf);  /* 0 成功 */
 int ata2_read_sectors(u32 lba, u32 count, u8 *buf);        /* v1.1：第二块盘 */
 int ata2_write_sectors(u32 lba, u32 count, const u8 *buf);
+int ata3_read_sectors(u32 lba, u32 count, u8 *buf);        /* v1.79：副通道主盘（disk3 火狐仓） */
+int ata3_write_sectors(u32 lba, u32 count, const u8 *buf);
+
+/* ---- ffstore.c：disk3 火狐文件仓（v1.79，只读） ---- */
+struct ff_ent {
+    char name[56];           /* 相对路径，0 结尾 */
+    u32 lba;                 /* 数据起始扇区 */
+    u32 nsec;                /* 占用扇区数 */
+    u32 size;                /* 文件字节数 */
+    u32 reserved;
+};
+struct ff_ent *ffstore_lookup(const char *path);   /* /ffx/xxx → 表内条目，找不到返回 0 */
+long ffstore_read(u32 lba, u64 off, u8 *dst, u32 n);
+extern int elf_src_disk;   /* elf.c：0=主盘 1=从盘 2=disk3 火狐仓 */
 
 /* ---- disk2.c：第二块硬盘（v1.1） ---- */
 void fs_io_buf_init(void);          /* v1.47：堆上分配共享搬运缓冲 */
@@ -189,17 +217,20 @@ int  disk2_get(const char *name);   /* 第二块盘 → 内存盘，0 成功 */
 #define PROG_LBA   600             /* ring 0 演示程序（裸二进制）在 600 号扇区 */
 #define PROG_SECT  8
 #define PROG_ADDR  0x200000UL      /* 程序链接的固定地址 */
-#define USER_PROG_LBA  400         /* v1.1：ELF 用户程序（ring 3）在 400 号扇区 */
+#define USER_PROG_LBA  460         /* v1.73：ELF 用户程序（ring 3）从 400 挪来——内核镜像长高，
+                                    * 封印 440、账本 450 之后干净（与 build 脚本 dd 同步改） */
 #define USER_PROG_SECT 32          /* 最多 16KB */
 #define USER_STACK_TOP 0x300000UL  /* 用户栈顶（在用户区第二个 2MB 内） */
 #define LINUX_PROG_LBA 500         /* v1.12：Linux 静态 ELF 在 500 号扇区 */
 #define LINUX_PROG2_LBA 2000       /* v1.13：glibc 静态 ELF 在 2000 号扇区 */
 #define LINUX_PROG3_LBA 6000       /* v1.17：glibc 交互程序在 6000 号扇区（2000 段程序有 1535 扇区，3000 会重叠） */
 #define LINUX_PROG4_LBA 16896      /* v1.18：glibc 进程家族演示在 16896 号扇区。
-                                      8000 会撞 MFS：MFS 占 LBA 8192~16394（4MB），
-                                      程序 1544 扇区跨过 8192，开机一格式化就把
-                                      镜像里这段程序字节盖成超级块——v1.17 扇区
-                                      重叠坑第二回（上次撞 hello2 尾巴）。 */
+                                      v1.71 前 MFS 占主盘 LBA 8192~16394（4MB），
+                                      8000 会撞：程序 1544 扇区跨过 8192，开机一
+                                      格式化就把镜像里这段程序字节盖成超级块——
+                                      v1.17 扇区重叠坑第二回（上次撞 hello2 尾巴）。
+                                      v1.71：MFS 整体搬去第二块盘（LBA 2048 起），
+                                      主盘 8192 以后空出来了，槽位不动照旧。 */
 #define LINUX_PROG5_LBA 19000      /* v1.19：glibc 文件演示在 19000 号扇区
                                       （glibc_fork 占 16896~18440，19000 起干净） */
 #define LINUX_PROGDYN_LBA 21000    /* v1.20：动态链接 glibc 程序在 21000 号扇区
@@ -225,8 +256,9 @@ int  disk2_get(const char *name);   /* 第二块盘 → 内存盘，0 成功 */
                                      * （plugin.so 很小 <20 扇区，68000 起干净） */
 #define WX_TEST_LBA 70000          /* v1.34：W^X 验收程序在 70000 号扇区
                                     * （glibc_dlopen 约 1540 扇区，尾约 69540，70000 起干净） */
-#define LINUX_PROGLINKS_LBA 74000  /* v1.36：links 文本浏览器（静态 musl，现成网页渲染器）
-                                    * （mksample 72000 起约 1 扇区，74000 起干净；约 3000 扇区） */
+#define LINUX_PROGLINKS_LBA 132000 /* v1.76：links 图形版（musl 静态 + libpng，fb 驱动）
+                                    * （4.78MB≈9330 扇区，74000 老窝装不下——fbtest 尾
+                                    *  约 131534，132000 起干净；镜像随之长到 ~72MB） */
 #define LINUX_PROGTLS_LBA 80000    /* v1.40：tls_test（musl 静态 + mbedTLS，HTTPS 客户端）
                                     * （links 尾约 77000，80000 起干净；185KB 约 380 扇区） */
 #define LINUX_PROGAI_LBA  81000    /* v1.40：ai 聊天骨架（GLM chat/completions，81000 起） */
@@ -244,8 +276,27 @@ int  disk2_get(const char *name);   /* 第二块盘 → 内存盘，0 成功 */
                                     * 装不下 10 张 507KB 原图；wp N 在 90000+(N-1)*1013，
                                     * wp10 尾约 100130，64MB 盘（131072 扇区）内干净 */
 #define WP_RAW_SECTORS  1013       /* 960x540x1B = 518400B = 1012.5 扇区 */
+
+/* ---- v1.72：系统级 glibc 运行时（动态库装进系统镜像）----
+ * 107000 段 glibc_sys 尾约 108535，壁纸尾 100130，109000 起干净。
+ * 库名 → 扇区的认领表在 vfs.c libtab，改扇区号两处要同步。 */
+#define RAW_LIBM_LBA       109000  /* libm.so.6（约 953KB ≈ 1861 扇区，尾 110861） */
+#define RAW_LIBGCC_LBA     111000  /* libgcc_s.so.1（约 183KB ≈ 358 扇区） */
+#define RAW_LIBPTHREAD_LBA 113000  /* libpthread.so.0（2.39 起 14KB 小桩） */
+#define RAW_LIBDL_LBA      113100  /* libdl.so.2（14KB 小桩） */
+#define RAW_LIBRT_LBA      113200  /* librt.so.1（14KB 小桩） */
+#define LINUX_PROGMATH_LBA 116000  /* v1.72：libm 动态验收程序（116000 起） */
+#define LINUX_PROGV173_LBA 118000  /* v1.73：调用表对齐验收程序（math 尾约 116100 后干净） */
+#define LINUX_PROGBENCH_LBA 120000 /* v1.74：性能基准程序（v173 尾约 118200 后干净） */
+#define LINUX_PROGGFX_LBA 122000  /* v1.74：fbdev 图形验收（bench 尾后干净） */
+#define LINUX_PROGMEM_LBA 124000  /* v1.74 山②：内存管理验收（gfx 约 900KB≈1800 扇区，尾约 123800 后干净） */
+#define LINUX_PROGFF_LBA 126000   /* v1.75 山③：火狐地基 syscall 验收（mem 尾约 124800 后干净） */
+#define LINUX_PROGWG_LBA 128000   /* v1.75 山④：widget 地基验收（ff 尾约 127805 后干净） */
+#define LINUX_PROGFB_LBA 130000   /* v1.76 山⑤：/dev/fb0 帧缓冲设备验收（wg 尾约 129543 后干净） */
+#define LINUX_PROGFFX_LBA 142000  /* v1.79：disk3 火狐仓验收（links.gfx 132000 尾约 141560 后干净） */
+
 #define INTERP_BASE  0x800000UL    /* v1.20：ld.so 装载基址（fork 副本区，动态程序不用 fork） */
-#define LINUX_STACK_TOP 0x5FF000   /* v1.13：glibc 程序栈顶（用户区最顶，给堆留空间） */
+#define LINUX_STACK_TOP 0x35FF000   /* v1.71：glibc 程序栈顶（用户区最顶，给堆留空间） */
 struct kapi {                      /* 内核借给程序的功能表 */
     void (*printf)(const char *, ...);
     void (*set_color)(char);
@@ -311,7 +362,7 @@ void linux_exec(u64 entry, u64 brk_start, u64 phdr, u32 phnum);  /* v1.13：布�
  * 信号先做默认处置：致命信号在系统调用返回或时钟中断时了断进程。 */
 enum { P_FREE = 0, P_RUN, P_ZOMBIE };
 struct file;                             /* v1.19：fd 表项，vfs.c 里定义 */
-#define NOFILE 16                        /* 每进程最多 16 个打开文件 */
+#define NOFILE 256                       /* 每进程最多 256 个打开文件（v1.83：16 不够火狐 XPCOM 装库，EMFILE） */
 struct proc {
     int used, state;
     int pid, parent_pid;
@@ -341,10 +392,19 @@ struct proc {
     int is_thread;                   /* 1 = 线程（clone CLONE_VM 造的） */
     int tgid;                        /* 线程组长的 pid（主进程 = 42） */
     u64 child_tidptr;                /* CLONE_CHILD_CLEARTID：退出时清零并唤醒 */
+    /* v1.75：robust futex——set_robust_list 登记的链头（用户地址，
+     * 线程共享地址空间可直接解引）。线程退场时内核代走一遍链，
+     * 把它锁着没放的 futex 打上 OWNER_DIED 并叫醒等待者。 */
+    u64 robust_head;
+    u64 robust_len;
     /* v1.70：进程工作目录（chdir/getcwd + 相对路径解析）。
      * MFS 只有绝对路径解析，以前所有进程都钉在 "/"；
      * 现在每个进程带一份 cwd，相对路径在 VFS 入口拼成绝对路径。 */
     char cwd[48];                    /* 以 '/' 开头的绝对路径，初始 "/" */
+    /* v1.82：本进程可执行文件的绝对路径（如 /ffx/firefox-bin）。
+     * firefox-bin 靠 readlink("/proc/self/exe") 定位应用目录——
+     * argv[0] 骗不过它，内核必须记账。空串 = 未登记（readlink 回 EINVAL）。 */
+    char exe_path[64];
 };
 
 /* ---- v1.70：procfs 伪文件系统（vfs.c）----
@@ -360,6 +420,7 @@ const char *proc_cwd_get(struct proc *p);  /* 取 cwd（空档案回 "/"） */
 int  proc_pid_after(int prev);             /* 枚举存活 pid（procfs 列目录用），0=完 */
 void *proc_by_pid(int pid);                /* 按 pid 找进程档案，0=没有 */
 void proc_create_main(void);           /* linux_exec 调：登记主进程 */
+extern char proc_pending_exe[64];      /* v1.83：ffx 预写、proc_create_main 落账的 exe 路径 */
 int  user_current_uid(void);           /* v1.54：shell 当前身份给兼容层（<0 兜底 1000） */
 void *proc_cur(void);                  /* 当前进程，没有返回 0 */
 int  proc_cur_is_main(void);
@@ -371,6 +432,7 @@ void proc_kill_threads(void);          /* v1.67：主进程退场时收掉全家
 /* ---- v1.60：KPTI 内核页表隔离（kpti.c + user.asm/isr.asm 切换桩） ---- */
 void kpti_init(void);                  /* 建主空间影子 + 白名单 PT，拧上开关 */
 u64  kpti_build_shadow(u64 kern_cr3);  /* 给地址空间建影子 CR3（fork 用） */
+void kpti_sync_bregion(u64 kern_cr3);  /* v1.79：B 区 pd 项变化后抄进影子（分裂/重置时调） */
 u64  kpti_shadow_main(void);           /* 主空间影子 CR3 */
 extern u64 kpti_kcr3;                  /* 切换锚点：进内核换它（user.asm 引用） */
 extern u64 kpti_ucr3;                  /* 切换锚点：回用户换它 */
@@ -430,6 +492,16 @@ long vfs_unlink(const char *path);            /* v1.25 */
 long vfs_rename(const char *oldp, const char *newp); /* v1.25 */
 long vfs_pipe(int *fildes);                         /* v1.22：发一根管道（读/写两端） */
 int  vfs_pipe_ready(int fd);                        /* v1.67：epoll 用——管道读端有货或已见 EOF */
+/* ---- v1.75：memfd + inotify（山③火狐地基）---- */
+long vfs_memfd_create(void);                        /* memfd_create：匿名内存文件 fd */
+int vfs_fb_info(int fd, u32 *phys, u32 *w, u32 *h, u32 *pitch, u32 *size);  /* v1.76：/dev/fb0 设备参数 */
+int vfs_console_fd(int fd);                         /* v1.76：fd 是控制台？（ioctl 分流用） */
+long vfs_memfd_ftruncate(int fd, u64 len);          /* ftruncate：memfd 定长（分配池内存） */
+u64  vfs_memfd_phys(int fd);                        /* mmap 用：memfd 物理基址（0=不是 memfd） */
+int  vfs_is_memfd(int fd);                          /* ftruncate 分流：这个 fd 是不是 memfd */
+long vfs_inotify_init(void);                        /* inotify_init/init1：监听 fd */
+long vfs_inotify_add_watch(int fd, const char *path); /* 返回 watch 描述符 */
+long vfs_inotify_rm_watch(int fd, int wd);
 long vfs_dup2(int oldfd, int newfd);                /* v1.22：fd 分身（newfd<0 = dup 找空格） */
 
 /* ---- ipc.c：迷你信箱 ---- */
@@ -454,6 +526,8 @@ int  net_my_ll(u8 *out);             /* v1.39：报链路本地地址 */
 int  net_ndp_resolve(const u8 *target, u8 *out, u32 timeout); /* v1.39：IPv6 的 ARP */
 int  net_dns6(const char *name, u8 *out16);   /* v1.39：查 AAAA 记录 */
 int  net_dns(const char *name);      /* dns 命令：UDP 问 10.0.2.3:53 换 IP */
+int  net_udp_send_to(const u8 dst_ip[4], u16 sport, u16 dport, const u8 *payload, u32 plen); /* v1.78：SOCK_DGRAM 发包 */
+void sock_udp_deliver(u16 sport, u16 dport, u32 src_ip, u16 src_port, const u8 *p, u16 n); /* v1.78：UDP 收包入 socket 环 */
 void net_dns_dump(void);             /* v1.37：报内置 DNS 库家底（表+缓存） */
 void net_dns_cache_put(const char *name, u32 ip); /* v1.46：dns add 手工钉域名 */
 int  net_dns_set_server(const char *ipstr, int which); /* v1.38：换主/备 DNS */
@@ -475,6 +549,7 @@ int  tcp_connect6(const u8 *ip6, u16 port); /* v1.39：IPv6 三次握手（NDP �
 int  tcp_send(const u8 *data, u32 len);   /* 发数据（等回执+重发） */
 int  tcp_recv(u8 *out, u32 max, u32 timeout); /* 收数据，0=对方说完了 */
 int  tcp_ready(void);                         /* v1.67：epoll 用——有数据可收或对方已挂 */
+int  tcp_writable(void);                      /* v1.77：poll/select 写就绪——连接建立且对方没挂 */
 int  tcp_accept_pending(void);                /* v1.68：监听 fd 门口有没有客人（poll/epoll POLLIN） */
 u32  tcp_peer_ip(void);                       /* v1.68：getpeername 用——对方 IP（大端存法） */
 u16  tcp_peer_port(void);                     /* v1.68：getpeername 用——对方端口 */
@@ -571,6 +646,7 @@ extern char shell_line[256];     /* 当前正在输入的半行（防插行用�
 extern int  shell_len;
 int  hb_print_begin(void);       /* 别的任务打印前调用：1=可以打（打完调 end），0=静音期别打 */
 void hb_print_end(void);
+void hb_set_quiet(int on);       /* v1.77：fb 打开置 1 静音心跳，全部关闭置 0 解除 */
 
 /* ---- ime.c（v1.9 拼音输入） ---- */
 const char *ime_lookup(const char *syl);  /* 音节查候选字，没有回 0 */

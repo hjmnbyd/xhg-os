@@ -124,11 +124,11 @@ static int post_mem(int deep, char *out) {
     return 1;
 }
 
-/* ---- ③ 硬盘：主盘 LBA 8192 读一扇区，验 MFS 超级块魔数 ---- */
+/* ---- ③ 硬盘：第二块盘 LBA 2048 读一扇区，验 MFS 超级块魔数（v1.71：MFS 搬家） ---- */
 static int post_disk(char *out) {
     static u8 sec[512];
-    if (ata_read_sectors(8192, 1, sec) != 0) {
-        sprintf_(out, "read error LBA 8192");
+    if (ata2_read_sectors(2048, 1, sec) != 0) {
+        sprintf_(out, "read error LBA 2048(disk2)");
         return 0;
     }
     u32 magic = sec[0] | (sec[1] << 8) | (sec[2] << 16) | ((u32)sec[3] << 24);

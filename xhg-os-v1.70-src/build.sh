@@ -31,16 +31,16 @@ KBYTES=$(wc -c < kernel/kernel.bin)
 KSUM=$(python3 -c "print(sum(open('kernel/kernel.bin','rb').read()) & 0xFFFFFFFF)")
 BEND=$(nm kernel/kernel.elf | awk '$3=="__bss_end" { print $1 }')
 BEND=$(( 0x$BEND ))
-# v1.67：内核链接基址挪到 0x1000000（16MB），BSS 红线放大到 5MB。
+# v1.71：内核链接基址挪到 0x4000000（64MB），BSS 红线 5MB。
 # 映射/清零区固定 0x508000（5MB BSS + 32KB 栈顶余量）；KASLR 窗口
-# 挪到 16~32MB（QEMU -m 32M），避开用户区 2-6MB、堆 6-8MB、副本区
-# 8-12MB、子页表/影子 12-13MB。低 2MB 的旧窗口退役。
-KLINK=0x1000000
+# 挪到 64~128MB（QEMU -m 128M），避开用户区 2-54MB、子页表/副本区
+# 54-59MB、内核堆 62-64MB。16~32MB 的旧窗口退役。
+KLINK=0x4000000
 ZBYTES=$(( 0x508000 ))
 # v1.67.1：内核文件在拷贝区头部偏移 0x1000（源 0x8000 起，内核在 0x9000），
 # 映射整体上移一页；KSLOTS 相应扣掉 0x1000，保证 P_max+0x1000+ZBYTES
-# 不越过 32MB 内存顶。
-KSLOTS=$(( (0x2000000 - KLINK - ZBYTES - 0x1000) / 4096 ))
+# 不越过 128MB 内存顶。
+KSLOTS=$(( (0x8000000 - KLINK - ZBYTES - 0x1000) / 4096 ))
 echo "    kernel.bin: $KBYTES 字节  sum=$KSUM  __bss_end=$BEND"
 
 # ---- v1.64 三道关卡：内核长高以前是静默炸机，现在当场报原因 ----
@@ -51,14 +51,22 @@ echo "    kernel.bin: $KBYTES 字节  sum=$KSUM  __bss_end=$BEND"
 #   内核从 LBA 9 起——装载地址 = 0x8000+(LBA-1)*512，LBA 9 正好 0x9000。
 KBASE=0x9000
 KEND=$(( KBASE + KBYTES ))
-if [ "$KEND" -gt $(( 0x39400 )) ]; then
-    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载能力（0x39400，"
-    echo "      封印在 LBA 396）。给 boot.asm 补装载段或给内核瘦身！"
+# v1.74：内核长高（fbdev 图形子系统），装载软上限从 0x39400 提到
+# 0x3B000。硬能力 0x3D000 不动（v1.73 段表已铺到 0x3CFFF）；内核
+# 201444B=394 扇区，尾 LBA 402 < 封印 440，账本 450、app3 460 无虞。
+# v1.78：内核长到 205560B（UDP socket 接线），软上限提到 0x3C000——
+# 仍在段表 0x3CFFF 和硬能力 0x3D000 之内；尾 LBA 411 < 封印 440。
+# v1.81：内核长到 209656B（PIE 装载 + ffstore 兜底 + ata3 多扇区），
+# 软上限提到 0x3D000（boot.asm v1.73 起装载能力即 0x3D000，页表区
+# 挪到 0x3D000 之后）；尾 LBA 419 < 封印 440，账本 450、app3 460 无虞。
+if [ "$KEND" -gt $(( 0x3D000 )) ]; then
+    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载硬能力（0x3D000，"
+    echo "      页表区在其后；封印在 LBA 440）。给 boot.asm 补装载段或瘦身！"
     exit 1
 fi
-if [ "$BEND" -gt $(( 0x1500000 )) ]; then
-    echo "错误：__bss_end=$BEND 超过 5MB 红线（0x1500000，内核区到 0x1600000，"
-    echo "      栈顶 0x1504000）。给 BSS 瘦身或把 KLINK/红线再往上挪！"
+if [ "$BEND" -gt $(( 0x4500000 )) ]; then
+    echo "错误：__bss_end=$BEND 超过 5MB 红线（0x4500000，内核区到 0x4600000，"
+    echo "      栈顶 0x4504000）。给 BSS 瘦身或把 KLINK/红线再往上挪！"
     exit 1
 fi
 
@@ -110,8 +118,8 @@ fi
 if [ -f app/app3.c ]; then
     gcc $CFLAGS -c app/app3.c -o app/app3.o
     ld -T app/app3.ld -o app/app3.elf app/app3.o
-    dd if=app/app3.elf of=boot/floppy.img bs=512 seek=400 conv=notrunc status=none
-    echo "    app3.elf: $(wc -c < app/app3.elf) 字节 → 扇区 400"
+    dd if=app/app3.elf of=boot/floppy.img bs=512 seek=460 conv=notrunc status=none
+    echo "    app3.elf: $(wc -c < app/app3.elf) 字节 → 扇区 460"
 fi
 
 # v1.12：真正的 Linux 静态 ELF → 500 号扇区，linux 命令加载（兼容层跑）
@@ -280,8 +288,8 @@ if [ -f tools/xhgseal.c ]; then
     # v1.67：VMA/LMA 分离后，文件偏移 = RO_END(VMA) - KLINK(VMA)
     RO_OFF=$(( RO_END - KLINK ))
     tools/xhgseal kernel/kernel.bin "$RO_OFF" boot/xhgseal.bin
-    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=396 conv=notrunc status=none
-    echo "    XHG seal: ro_end_off=$RO_OFF → 扇区 396"
+    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=440 conv=notrunc status=none
+    echo "    XHG seal: ro_end_off=$RO_OFF → 扇区 440"
 fi
 
 # v1.67：pthread 验收 → 82000 号扇区，linuxpt 命令加载
@@ -343,9 +351,120 @@ if [ -f app/tfd_debug.c ]; then
     echo "    tfd_debug: $(wc -c < app/tfd_debug) 字节 → 扇区 103000"
 fi
 
-# v1.1：第二块硬盘（主通道从盘），32MB，没有就建一个空盘
+# v1.72：系统级 glibc 运行时——动态库装进系统镜像
+# （libm/libgcc_s/libpthread/libdl/librt 整块放裸扇区，vfs.c libtab
+#   按「/lib 任意路径 + 文件名」认领，ld.so 搜索路径/LD_LIBRARY_PATH
+#   天然成立；扇区号与 kernel.h 的 RAW_LIB*_LBA 一一对应）
+LIBDIR=/lib/x86_64-linux-gnu
+if [ -f "$LIBDIR/libm.so.6" ]; then
+    dd if="$LIBDIR/libm.so.6"      of=boot/floppy.img bs=512 seek=109000 conv=notrunc status=none
+    dd if="$LIBDIR/libgcc_s.so.1"  of=boot/floppy.img bs=512 seek=111000 conv=notrunc status=none
+    dd if="$LIBDIR/libpthread.so.0" of=boot/floppy.img bs=512 seek=113000 conv=notrunc status=none
+    dd if="$LIBDIR/libdl.so.2"     of=boot/floppy.img bs=512 seek=113100 conv=notrunc status=none
+    dd if="$LIBDIR/librt.so.1"     of=boot/floppy.img bs=512 seek=113200 conv=notrunc status=none
+    echo "    libm/libgcc_s/libpthread/libdl/librt → 扇区 109000~113200"
+else
+    echo "    [警告] 找不到系统动态库，linuxm 将不可用"
+fi
+
+# v1.72：libm 动态验收 → 116000 号扇区，linuxm 命令加载
+# （DT_NEEDED 同时带 libc.so.6 + libm.so.6，验库搜索路径；librt 尾约
+#   113229，116000 起干净）
+if [ -f app/glibc_math.c ]; then
+    gcc -no-pie -O2 app/glibc_math.c -o app/glibc_math -lm
+    dd if=app/glibc_math of=boot/floppy.img bs=512 seek=116000 conv=notrunc status=none
+    echo "    glibc_math: $(wc -c < app/glibc_math) 字节 → 扇区 116000"
+fi
+
+# v1.73：调用表对齐验收 → 118000 号扇区，linux17 命令加载
+# （math 尾约 116100，118000 起干净）
+if [ -f app/glibc_v173.c ]; then
+    gcc -static -O2 app/glibc_v173.c -o app/glibc_v173
+    dd if=app/glibc_v173 of=boot/floppy.img bs=512 seek=118000 conv=notrunc status=none
+    echo "    glibc_v173: $(wc -c < app/glibc_v173) 字节 → 扇区 118000"
+fi
+
+# v1.74：性能基准 → 120000 号扇区，bench 命令加载
+# （v173 尾约 118200，120000 起干净；静态链接——pthread 走 glibc_pt
+#   同款路数，避开动态 libpthread 桩的坑）
+if [ -f app/glibc_bench.c ]; then
+    gcc -static -O2 app/glibc_bench.c -o app/glibc_bench
+    dd if=app/glibc_bench of=boot/floppy.img bs=512 seek=120000 conv=notrunc status=none
+    echo "    glibc_bench: $(wc -c < app/glibc_bench) 字节 → 扇区 120000"
+fi
+
+# v1.74：fbdev 图形验收 → 122000 号扇区，gdemo 命令加载
+# （bench 尾约 121600，122000 起干净；静态 glibc，8.3MB malloc 走 mmap）
+if [ -f app/glibc_gfx.c ]; then
+    gcc -static -O2 app/glibc_gfx.c -o app/glibc_gfx
+    dd if=app/glibc_gfx of=boot/floppy.img bs=512 seek=122000 conv=notrunc status=none
+    echo "    glibc_gfx: $(wc -c < app/glibc_gfx) 字节 → 扇区 122000"
+fi
+
+# v1.1：第二块硬盘（主通道从盘）。v1.71：MFS 搬来这（LBA 2048 起，
+# 63000 数据块 ≈ 31.5MB，尾约 65129 扇区），扩到 40MB 留余量
 if [ ! -f boot/disk2.img ]; then
-    truncate -s 32M boot/disk2.img
+    truncate -s 40M boot/disk2.img
+fi
+truncate -s 40M boot/disk2.img
+
+# v1.79：第三块硬盘（副通道主盘）——火狐文件仓 disk3，512MB sparse。
+# 内容由 ff_port/ff_pack.py 打包（表 + 连续扇区段），build 只保证盘在。
+if [ ! -f boot/disk3.img ]; then
+    truncate -s 512M boot/disk3.img
 fi
 
 echo "构建完成：boot/floppy.img"
+
+# v1.74 山②：内存管理验收 → 124000 号扇区，memtest 命令加载
+# （gfx 尾约 123800，124000 起干净；静态 glibc，约 800KB 也顺带验大 ELF 流式装载）
+if [ -f app/glibc_mem.c ]; then
+    gcc -static -O2 app/glibc_mem.c -o app/glibc_mem
+    dd if=app/glibc_mem of=boot/floppy.img bs=512 seek=124000 conv=notrunc status=none
+    echo "    glibc_mem: $(wc -c < app/glibc_mem) 字节 → 扇区 124000"
+fi
+
+# v1.75 山③：火狐地基 syscall 验收 → 126000 号扇区，linuxff 命令加载
+# （mem 尾约 124800，126000 起干净；静态 glibc——pthread robust 属性
+#  inotify 三件套 memfd+ftruncate+MAP_SHARED 共享映射都在这验）
+if [ -f app/glibc_ff.c ]; then
+    gcc -static -O2 app/glibc_ff.c -o app/glibc_ff -lpthread
+    dd if=app/glibc_ff of=boot/floppy.img bs=512 seek=126000 conv=notrunc status=none
+    echo "    glibc_ff: $(wc -c < app/glibc_ff) 字节 → 扇区 126000"
+fi
+
+# v1.75 山④：widget 地基验收 → 128000 号扇区，linuxwg 命令加载
+# （ff 924KB≈1805 扇区，尾约 127805，128000 起干净；wgx.h 首个用户：
+#  fbdev 表面+窗口+8x8 文字+键盘鼠标事件循环，ESC 退出 code 42）
+if [ -f app/glibc_wg.c ]; then
+    gcc -static -O2 app/glibc_wg.c -o app/glibc_wg
+    dd if=app/glibc_wg of=boot/floppy.img bs=512 seek=128000 conv=notrunc status=none
+    echo "    glibc_wg: $(wc -c < app/glibc_wg) 字节 → 扇区 128000"
+fi
+
+# v1.76 山⑤：/dev/fb0 帧缓冲设备验收 → 130000 号扇区，fbtest 命令加载
+# （wg 789800≈1543 扇区，尾约 129543，130000 起干净；照 links fb 驱动
+#  进门四件事走一遍：open→ioctl 问参数→mmap 显存→直写上屏读回）
+if [ -f app/glibc_fbtest.c ]; then
+    gcc -static -O2 app/glibc_fbtest.c -o app/glibc_fbtest
+    dd if=app/glibc_fbtest of=boot/floppy.img bs=512 seek=130000 conv=notrunc status=none
+    echo "    glibc_fbtest: $(wc -c < app/glibc_fbtest) 字节 → 扇区 130000"
+fi
+
+# v1.76 山⑤：links 图形版（musl 静态 + libpng，fb 驱动）→ 132000 号扇区
+# （4.78MB≈9330 扇区，74000 老窝到 ai 81000 只有 3.58MB 装不下；
+#  fbtest 尾约 131534，132000 起干净，镜像长到 ~72MB。
+#  源码构建配方见 app/build-links-gfx.sh：/tmp/ffx 下 zlib+libpng
+#  musl 静态编译 + gpm 桩库，configure --enable-graphics）
+if [ -f app/links.gfx.static ]; then
+    dd if=app/links.gfx.static of=boot/floppy.img bs=512 seek=132000 conv=notrunc status=none
+    echo "    links.gfx: $(wc -c < app/links.gfx.static) 字节 → 扇区 132000"
+fi
+
+# v1.79：disk3 火狐仓验收 → 142000 号扇区，ffxtest 命令加载
+# （links.gfx 尾约 141560，142000 起干净；glibc 文件 API 打 /ffx/ 路径）
+if [ -f app/glibc_ffx.c ]; then
+    gcc -static -O2 app/glibc_ffx.c -o app/glibc_ffx
+    dd if=app/glibc_ffx of=boot/floppy.img bs=512 seek=142000 conv=notrunc status=none
+    echo "    glibc_ffx: $(wc -c < app/glibc_ffx) 字节 → 扇区 142000"
+fi
