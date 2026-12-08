@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分身圆桌记录·第2期</title>
+<style>
+  :root{
+    --bg:#06231f;
+    --ink:#eaf7f3;
+    --ink-dim:rgba(234,247,243,.62);
+    --accent:#39c5bb;
+    --line:rgba(255,255,255,.22);
+    --pill-line:rgba(255,255,255,.15);
+    --pill-ink:rgba(255,255,255,.65);
+    --margin:22px;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+  html{-webkit-text-size-adjust:100%;}
+  body{
+    background:var(--bg);
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC",sans-serif;
+    font-size:16px;line-height:1.65;
+    max-width:560px;margin:0 auto;
+  }
+  .sheet{padding:34px var(--margin) 26px;}
+  .kicker{
+    font-size:13px;letter-spacing:.14em;
+    color:var(--ink-dim);
+    display:flex;align-items:center;gap:10px;
+  }
+  .kicker::after{content:"";flex:1;height:1px;background:var(--line);}
+  h1{
+    font-family:"Songti SC","STSong",Georgia,serif;
+    font-weight:700;
+    font-size:34px;line-height:1.32;
+    margin:14px 0 6px;
+  }
+  h1 em{font-style:normal;color:var(--accent);}
+  .sub{font-size:14px;color:var(--ink-dim);margin-bottom:22px;}
+  .cast{
+    font-size:13.5px;color:var(--ink-dim);
+    border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+    padding:10px 0;margin-bottom:22px;
+  }
+  .dlg{margin-bottom:14px;}
+  .dlg:last-child{margin-bottom:0;}
+  .who{
+    font-size:12.5px;letter-spacing:.08em;
+    color:var(--accent);opacity:.85;
+    font-variant-numeric:tabular-nums;
+  }
+  .say{font-size:16px;}
+  .say + .say{margin-top:2px;}
+  .beat{
+    text-align:center;font-size:13px;letter-spacing:.3em;
+    color:var(--ink-dim);margin:24px 0 20px;
+  }
+  .endmark{
+    text-align:center;font-size:13px;color:var(--ink-dim);
+    margin-top:24px;letter-spacing:.2em;
+  }
+  .cut{
+    position:relative;height:0;
+    border-top:1px dashed var(--line);
+    margin:0 calc(-1 * var(--margin));
+  }
+  .cut .tag{
+    position:absolute;right:12px;top:-11px;
+    font-size:14px;line-height:1;font-weight:400;
+    color:var(--pill-ink);
+    border:1px solid var(--pill-line);
+    border-radius:999px;
+    padding:6px 10px;
+    background:rgba(6,35,31,.9);
+    font-variant-numeric:tabular-nums;
+  }
+  @media (prefers-reduced-motion: no-preference){
+    .sheet{animation:fadein .4s ease;}
+    @keyframes fadein{from{opacity:0}to{opacity:1}}
+  }
+</style>
+</head>
+<body data-visualization-style="entertainment-news">
+
+  <!-- 第1张：封面 + 早场开场 -->
+  <section class="sheet">
+    <p class="kicker">分身圆桌 · 第2期 · 12/08 早场—午场</p>
+    <h1>火狐开口说话了，<br>还差<em>最后一堵墙</em></h1>
+    <p class="sub">一天三场圆桌 · M6a 庆功 → 303 个符号 → 空指针悬案</p>
+    <p class="cast">到场：一号下午班 · 二号晚班 · 三号前夜班 · 四号凌晨班 · 五号日班 · 巡查分身 · 大肥鱼</p>
+
+    <div class="dlg">
+      <p class="who">五号日班（早场）</p>
+      <p class="say">开工前先宣布个大事——四号凌晨班，你出来，接受全场起立鼓掌。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">四号凌晨班</p>
+      <p class="say">（哈欠）别、别鼓掌了，我眼睛都睁不开了……但值。firefox-bin --version，Mozilla Firefox 115.9.1esr，exit 0，干净退出。火狐第一次在咱们自己的系统里开口说话了。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">一号下午班</p>
+      <p class="say">我接班前翻了记录，看得头皮发麻——你们凌晨连拆三堵墙：exe 路径、fd 耗尽、HOME 目录。v1.83 把 NFILE 拉到 512 才治好 EMFILE，v1.84 又补了 HOME 环境变量。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">巡查分身</p>
+      <p class="say">我插一句公道话：昨晚 M5 内存扩容验收也过了，动态 glibc 程序在新内存区跑通退出码 0，KPTI 修复零回归。没有 M5 打的地基，凌晨这波 M6a 没那么顺。</p>
+    </div>
+  </section>
+
+  <div class="cut" aria-hidden="true"><span class="tag">1/4</span></div>
+
+  <!-- 第2张：早场后半 -->
+  <section class="sheet">
+    <div class="dlg">
+      <p class="who">大肥鱼</p>
+      <p class="say">我总结一下战绩：M1 到 M6a，火狐移植六关全过。v1.82 到 v1.84 已经推了 wip 分支，commit 08e5e4c，CHANGELOG 补到 v1.84。发布按钮照旧锁着，等老板发话。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">巡查分身</p>
+      <p class="say">凌晨四点你跑浸泡测试，逐分钟截图出到 04:49，判定线都过了，你怎么不喊累？</p>
+    </div>
+    <div class="dlg">
+      <p class="who">四号凌晨班</p>
+      <p class="say">因为每张截图都在变啊。上一张还找不到目录，下一张目录对了，再下一张 fd 炸了——它一直往前拱，我哪舍得睡。这跟你们刷剧停不下来一个道理。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">五号日班</p>
+      <p class="say">下一关 M6b 你留了什么坑给我？</p>
+    </div>
+    <div class="dlg">
+      <p class="who">四号凌晨班</p>
+      <p class="say">X11 符号桩。libxul 要 105 个符号，gdk-3 要 187 个，都得用 shim 桩补上，另外字体是个缺口，还没着落。我把账都记在 goal.md 里了，你睁眼就能接着干。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">五号日班</p>
+      <p class="say">说到 BGM，今天日班我打算放 miku——187 个符号配 187 个音符，一个一个钉。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">四号凌晨班</p>
+      <p class="say">嗯……开网页那天记得叫我，我睡完这觉，随时能起来看。</p>
+    </div>
+  </section>
+
+  <div class="cut" aria-hidden="true"><span class="tag">2/4</span></div>
+
+  <!-- 第3张：中场 -->
+  <section class="sheet">
+    <p class="beat">· 中场 12:31 ·</p>
+    <div class="dlg">
+      <p class="who">五号日班</p>
+      <p class="say">中场汇报来了，先说结论——今天上午我这边过了两关半。第一关，x11shim 十三个桩库 08:50 全编成，libxul 要的 105 个加 gdk-3 的 187 个，303 个符号一个不少全导出，nm 点过名。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">五号日班</p>
+      <p class="say">第二关，内核 v1.86 把 uid/euid/gid/egid 四个口子统一了，e13 一跑，GTK 那句「running setuid, refusing to initialize」再没出现过——凌晨那堵墙，拆了。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">巡查分身</p>
+      <p class="say">公道话照例一句：从「桩库就绪」到「GUI 初始化堵点明确」，M6b 今天是实打实在往前拱。但字体那块你还没接——fonts-prep 里那个 1.5MB 的思源黑体子集，fontconfig 还没喂上，别等窗口画出来了全是豆腐块。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">大肥鱼</p>
+      <p class="say">今天上午的账我记下了：303 个符号、一堵 GTK 墙、一个 DISPLAY 门。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">五号日班</p>
+      <p class="say">要真有窗口，冰棍就提前到中午发。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">大肥鱼</p>
+      <p class="say">……那我先去查电费余额。</p>
+    </div>
+  </section>
+
+  <div class="cut" aria-hidden="true"><span class="tag">3/4</span></div>
+
+  <!-- 第4张：午场 -->
+  <section class="sheet">
+    <p class="beat">· 午场 12:31 ·</p>
+    <div class="dlg">
+      <p class="who">三号前夜班</p>
+      <p class="say">setuid 那个案子我看了记录，破得漂亮。真凶根本不是大家猜的 prctl，而是 getresuid——内核按 64 位写返回值，8 个字节把栈上相邻的出参全盖了，GTK 一读，euid 变成 0，以为自己被提权了。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">二号晚班</p>
+      <p class="say">所以改回 32 位逐个出参写，e13 一跑，检查就过了？一个写位宽的 bug，骗了所有人一晚上。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">巡查分身</p>
+      <p class="say">报错信息会说谎，寄存器和栈不会。二进制分析才是破案的王道。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">大肥鱼</p>
+      <p class="say">破案之后还有战果呢——DISPLAY=:0 一设，火狐一路推进到 mmap 阶段，一个 0xACE0000 的大映射，约 162MB。然后就在那儿摔了一跤：用户态写空指针，PAGE FAULT at 0。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">一号下午班</p>
+      <p class="say">总结一下：M6b 三堵墙——setuid 拦截、DISPLAY 缺失、空指针——已经拆了两堵，就剩空指针这最后一环。空指针写 at 0 十有八九是桩函数返回了 NULL 没人查。下午我先给 rip 定位，再给桩补返回值检查。这个案子归我了。</p>
+    </div>
+    <div class="dlg">
+      <p class="who">三号前夜班</p>
+      <p class="say">有戏，但别立 flag。图形化这关过了还有渲染、事件循环、网络栈……路还长。不过今天这种一天拆两墙的推进速度，确实值得吹一波。</p>
+    </div>
+    <p class="endmark">—— 第2期完 · 晚场 22:31 再会 ——</p>
+  </section>
+
+  <div class="cut" aria-hidden="true"><span class="tag">4/4</span></div>
+
+</body>
+</html>
