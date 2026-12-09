@@ -1,0 +1,81 @@
+/* ============================================================
+ * MiniOS v1.1 — 全新 GDT：用户段 + TSS
+ * stage2 的 GDT 只有内核段。要降级到 ring 3，需要：
+ *   1. DPL=3 的用户代码段/数据段（选择子 0x20/0x28）
+ *   2. 一张 TSS——用户态发生中断/系统调用时，CPU 靠它找到
+ *      内核栈（rsp0），不然中断直接压到用户栈上就乱套了。
+ * 这里在内核里重建整张 GDT 并 lgdt 换上（内核段原样保留，
+ * 选择子 0x08/0x10/0x18 不变，老代码无感）。
+ * ============================================================ */
+#include "kernel.h"
+
+struct tss {
+    u32 reserved0;
+    u64 rsp0;          /* ring 3 → ring 0 时用的内核栈 */
+    u64 rsp1, rsp2;
+    u64 reserved1;
+    u64 ist[7];
+    u64 reserved2;
+    u16 reserved3;
+    u16 iopb;
+} __attribute__((packed));   /* 坑：不 packed 的话 rsp0 会被对齐到
+    偏移 8，而硬件固定从偏移 4 读 rsp0——读出来是 0，
+    中断一切内核栈就炸（实测：int 0x80 直接 #GP） */
+
+static u64 gdt[12];                /* 11 项（TSS 占两项）+ 对齐 */
+static struct tss tss;
+static u64 sys_stack[1024];        /* 系统调用/中断内核栈：8KB */
+
+/* user.asm：lgdt + 重装段寄存器 + ltr */
+extern void gdt_reload(void *gdtr);
+
+void gdt_user_init(void) {
+    gdt[0] = 0;
+    gdt[1] = 0x00CF9A000000FFFFULL;   /* 0x08 32 位过渡代码（原样） */
+    gdt[2] = 0x00CF92000000FFFFULL;   /* 0x10 数据段（原样） */
+    gdt[3] = 0x00AF9A000000FFFFULL;   /* 0x18 64 位内核代码（原样） */
+    gdt[4] = 0x00A0FA000000FFFFULL;   /* 0x20 用户32位代码占位（Linux 同位） */
+    gdt[5] = 0x00CFF2000000FFFFULL;   /* 0x28 用户数据：DPL=3 */
+    gdt[6] = 0x00A0FA000000FFFFULL;   /* 0x30 用户代码：L=1, DPL=3 */
+
+    /* v1.14：段布局改成 Linux 同款。sysret 的硬件约定是
+       CS = STAR[63:48]+16、SS = STAR[63:48]+8（都强制 RPL3）——
+       用户数据必须在用户代码下面紧挨着。STAR 高 16 位写 0x20 后，
+       sysret 给出 CS=0x33、SS=0x2B，与真 Linux 用户态完全一致。
+       （v1.14 之前用户代码在 0x20、数据在 0x28，顺序反了，
+       sysret 只能装出 0x33/0x203B 这类野选择子，时钟中断
+       iretq 一校验就 #GP——「开机 10 秒内跑 linux2 必崩」的根因。） */
+
+    /* TSS 描述符占 16 字节（0x40 起两项）：base = &tss，type 0x89 */
+    u64 base = (u64)&tss;
+    u64 lim  = sizeof(tss) - 1;
+    gdt[8] = (lim & 0xFFFF)
+           | ((base & 0xFFFFFF) << 16)
+           | (0x89ULL << 40)
+           | (((lim >> 16) & 0xF) << 48)
+           | (((base >> 24) & 0xFF) << 56);
+    gdt[9] = base >> 32;
+
+    /* v1.12：syscall 指令专用段对。硬件约定 SS = CS + 8，而内核
+       现有的代码(0x18)/数据(0x10)不相邻——syscall 一进来 SS 就会
+       落在用户代码段上（实测 #GP，错误码正是 STAR 的内核部分）。
+       在表尾加一对相邻段：0x50 内核代码、0x58 内核数据。 */
+    gdt[10] = 0x00AF9A000000FFFFULL;  /* 0x50 64 位内核代码（同 0x18） */
+    gdt[11] = 0x00CF92000000FFFFULL;  /* 0x58 内核数据（同 0x10） */
+
+    tss.rsp0 = (u64)(sys_stack + 1024);   /* 栈从顶往下长 */
+
+    struct { u16 limit; u64 base; } __attribute__((packed)) gdtr = {
+        sizeof(gdt) - 1, (u64)gdt
+    };
+    gdt_reload(&gdtr);
+}
+
+/* ============================================================
+ * v1.60 — KPTI 白名单取址口：kpti.c 建影子页表时要把 GDT/TSS/
+ * 中断栈这几页放进用户影子的白名单。三者都是本文件 static，
+ * 外部只借地址、不碰内容。
+ * ============================================================ */
+u64 kpti_gdt_addr(void)   { return (u64)gdt; }
+u64 kpti_tss_addr(void)   { return (u64)&tss; }
+u64 kpti_stack_addr(void) { return (u64)sys_stack; }
