@@ -1,0 +1,91 @@
+corpus 25881 bytes
+resumed from step 2400 lr 0.00020
+step 2420 loss 0.8890 lr 0.00020 elapsed 46s
+step 2440 loss 1.0515 lr 0.00020 elapsed 93s
+step 2460 loss 0.9407 lr 0.00020 elapsed 138s
+step 2480 loss 0.9720 lr 0.00020 elapsed 182s
+step 2500 loss 0.8604 lr 0.00020 elapsed 226s
+step 2520 loss 1.0183 lr 0.00020 elapsed 270s
+step 2540 loss 0.8131 lr 0.00020 elapsed 315s
+step 2560 loss 0.8761 lr 0.00020 elapsed 359s
+step 2580 loss 0.8309 lr 0.00020 elapsed 404s
+step 2600 loss 1.0603 lr 0.00020 elapsed 449s
+ckpt saved at step 2600
+step 2620 loss 0.8732 lr 0.00020 elapsed 493s
+step 2640 loss 0.8129 lr 0.00020 elapsed 537s
+step 2660 loss 0.8398 lr 0.00020 elapsed 582s
+step 2680 loss 0.9007 lr 0.00020 elapsed 626s
+step 2700 loss 0.9124 lr 0.00020 elapsed 671s
+step 2720 loss 0.7964 lr 0.00020 elapsed 715s
+step 2740 loss 0.6863 lr 0.00020 elapsed 759s
+step 2760 loss 0.7230 lr 0.00020 elapsed 804s
+step 2780 loss 0.8757 lr 0.00020 elapsed 848s
+step 2800 loss 0.8269 lr 0.00020 elapsed 892s
+ckpt saved at step 2800
+step 2820 loss 0.7018 lr 0.00020 elapsed 937s
+step 2840 loss 0.9560 lr 0.00020 elapsed 982s
+step 2860 loss 0.8212 lr 0.00020 elapsed 1026s
+step 2880 loss 0.8648 lr 0.00020 elapsed 1071s
+step 2900 loss 0.7017 lr 0.00020 elapsed 1115s
+step 2920 loss 0.5320 lr 0.00020 elapsed 1159s
+step 2940 loss 0.7943 lr 0.00020 elapsed 1204s
+step 2960 loss 0.8621 lr 0.00020 elapsed 1248s
+step 2980 loss 0.7282 lr 0.00020 elapsed 1293s
+step 3000 loss 0.7241 lr 0.00020 elapsed 1337s
+ckpt saved at step 3000
+step 3020 loss 0.6828 lr 0.00020 elapsed 1382s
+step 3040 loss 0.7934 lr 0.00020 elapsed 1427s
+step 3060 loss 0.6585 lr 0.00020 elapsed 1472s
+step 3080 loss 0.7301 lr 0.00020 elapsed 1517s
+step 3100 loss 0.7678 lr 0.00020 elapsed 1562s
+step 3120 loss 0.8353 lr 0.00020 elapsed 1606s
+step 3140 loss 0.7545 lr 0.00020 elapsed 1651s
+step 3160 loss 0.8613 lr 0.00020 elapsed 1696s
+step 3180 loss 0.7158 lr 0.00020 elapsed 1740s
+step 3200 loss 0.6708 lr 0.00020 elapsed 1784s
+ckpt saved at step 3200
+step 3220 loss 0.7586 lr 0.00020 elapsed 1829s
+step 3240 loss 0.7492 lr 0.00020 elapsed 1873s
+step 3260 loss 0.6448 lr 0.00020 elapsed 1918s
+step 3280 loss 0.6502 lr 0.00020 elapsed 1962s
+step 3300 loss 0.6150 lr 0.00020 elapsed 2006s
+step 3320 loss 0.7964 lr 0.00020 elapsed 2050s
+step 3340 loss 0.8077 lr 0.00020 elapsed 2095s
+step 3360 loss 0.5681 lr 0.00020 elapsed 2140s
+step 3380 loss 0.7179 lr 0.00020 elapsed 2184s
+step 3400 loss 0.7297 lr 0.00020 elapsed 2228s
+ckpt saved at step 3400
+step 3420 loss 0.6357 lr 0.00020 elapsed 2273s
+step 3440 loss 0.8628 lr 0.00020 elapsed 2318s
+step 3460 loss 0.6874 lr 0.00020 elapsed 2362s
+step 3480 loss 0.5682 lr 0.00020 elapsed 2405s
+step 3500 loss 0.8215 lr 0.00020 elapsed 2450s
+step 3520 loss 0.6231 lr 0.00020 elapsed 2494s
+step 3540 loss 0.7503 lr 0.00020 elapsed 2539s
+step 3560 loss 0.6765 lr 0.00020 elapsed 2583s
+step 3580 loss 0.6997 lr 0.00020 elapsed 2627s
+step 3600 loss 0.5860 lr 0.00020 elapsed 2671s
+ckpt saved at step 3600
+step 3620 loss 0.7116 lr 0.00020 elapsed 2716s
+step 3640 loss 0.6318 lr 0.00020 elapsed 2760s
+step 3660 loss 0.6916 lr 0.00020 elapsed 2804s
+step 3680 loss 0.6945 lr 0.00020 elapsed 2848s
+step 3700 loss 0.7530 lr 0.00020 elapsed 2893s
+step 3720 loss 0.6850 lr 0.00020 elapsed 2938s
+step 3740 loss 0.5208 lr 0.00020 elapsed 2982s
+step 3760 loss 0.6184 lr 0.00020 elapsed 3027s
+step 3780 loss 0.6364 lr 0.00020 elapsed 3072s
+step 3800 loss 0.6725 lr 0.00020 elapsed 3116s
+ckpt saved at step 3800
+step 3820 loss 0.6287 lr 0.00020 elapsed 3162s
+step 3840 loss 0.7045 lr 0.00020 elapsed 3207s
+step 3860 loss 0.6077 lr 0.00020 elapsed 3252s
+step 3880 loss 0.5832 lr 0.00020 elapsed 3296s
+step 3900 loss 0.6149 lr 0.00020 elapsed 3341s
+step 3920 loss 0.7137 lr 0.00020 elapsed 3385s
+step 3940 loss 0.5448 lr 0.00020 elapsed 3430s
+step 3960 loss 0.7396 lr 0.00020 elapsed 3474s
+step 3980 loss 0.6276 lr 0.00020 elapsed 3519s
+step 4000 loss 0.6861 lr 0.00020 elapsed 3563s
+ckpt saved at step 4000
+saved model_big.bin
