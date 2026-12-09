@@ -1,0 +1,189 @@
+
+kernel/kernel.elf:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+000000000000cbe0 <linux_stack_init>:
+    cbe0:	f3 0f 1e fa          	endbr64
+    cbe4:	55                   	push   %rbp
+    cbe5:	49 89 f8             	mov    %rdi,%r8
+    cbe8:	49 89 f1             	mov    %rsi,%r9
+    cbeb:	41 89 d2             	mov    %edx,%r10d
+    cbee:	53                   	push   %rbx
+    cbef:	48 81 ec 38 01 00 00 	sub    $0x138,%rsp
+    cbf6:	8b 05 24 1e 04 00    	mov    0x41e24(%rip),%eax        # 4ea20 <linux_argc>
+    cbfc:	85 c0                	test   %eax,%eax
+    cbfe:	0f 8e 7c 02 00 00    	jle    ce80 <linux_stack_init+0x2a0>
+    cc04:	31 db                	xor    %ebx,%ebx
+    cc06:	be d0 ef 5f 00       	mov    $0x5fefd0,%esi
+    cc0b:	49 89 e3             	mov    %rsp,%r11
+    cc0e:	48 8b 3c dd 40 ea 04 	mov    0x4ea40(,%rbx,8),%rdi
+    cc15:	00 
+    cc16:	80 3f 00             	cmpb   $0x0,(%rdi)
+    cc19:	0f 84 b9 02 00 00    	je     ced8 <linux_stack_init+0x2f8>
+    cc1f:	48 8d 57 01          	lea    0x1(%rdi),%rdx
+    cc23:	31 c0                	xor    %eax,%eax
+    cc25:	0f 1f 00             	nopl   (%rax)
+    cc28:	48 83 c2 01          	add    $0x1,%rdx
+    cc2c:	89 c1                	mov    %eax,%ecx
+    cc2e:	83 c0 01             	add    $0x1,%eax
+    cc31:	80 7a ff 00          	cmpb   $0x0,-0x1(%rdx)
+    cc35:	75 f1                	jne    cc28 <linux_stack_init+0x48>
+    cc37:	83 c1 02             	add    $0x2,%ecx
+    cc3a:	48 63 c9             	movslq %ecx,%rcx
+    cc3d:	48 29 ce             	sub    %rcx,%rsi
+    cc40:	48 63 d0             	movslq %eax,%rdx
+    cc43:	31 c0                	xor    %eax,%eax
+    cc45:	0f 1f 00             	nopl   (%rax)
+    cc48:	0f b6 0c 07          	movzbl (%rdi,%rax,1),%ecx
+    cc4c:	88 0c 06             	mov    %cl,(%rsi,%rax,1)
+    cc4f:	48 89 c1             	mov    %rax,%rcx
+    cc52:	48 83 c0 01          	add    $0x1,%rax
+    cc56:	48 39 ca             	cmp    %rcx,%rdx
+    cc59:	75 ed                	jne    cc48 <linux_stack_init+0x68>
+    cc5b:	8b 3d bf 1d 04 00    	mov    0x41dbf(%rip),%edi        # 4ea20 <linux_argc>
+    cc61:	49 89 34 db          	mov    %rsi,(%r11,%rbx,8)
+    cc65:	48 83 c3 01          	add    $0x1,%rbx
+    cc69:	39 df                	cmp    %ebx,%edi
+    cc6b:	7f a1                	jg     cc0e <linux_stack_init+0x2e>
+    cc6d:	48 63 f7             	movslq %edi,%rsi
+    cc70:	bb 00 f0 5f 00       	mov    $0x5ff000,%ebx
+    cc75:	48 8b 2c 24          	mov    (%rsp),%rbp
+    cc79:	48 8d 04 f5 08 01 00 	lea    0x108(,%rsi,8),%rax
+    cc80:	00 
+    cc81:	48 29 c3             	sub    %rax,%rbx
+    cc84:	48 83 e3 f0          	and    $0xfffffffffffffff0,%rbx
+    cc88:	49 89 db             	mov    %rbx,%r11
+    cc8b:	48 8d 4b 08          	lea    0x8(%rbx),%rcx
+    cc8f:	ba e0 ef 5f 00       	mov    $0x5fefe0,%edx
+    cc94:	b8 9e ff ff ff       	mov    $0xffffff9e,%eax
+    cc99:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+    cca0:	88 02                	mov    %al,(%rdx)
+    cca2:	83 c0 07             	add    $0x7,%eax
+    cca5:	48 83 c2 01          	add    $0x1,%rdx
+    cca9:	3c 0e                	cmp    $0xe,%al
+    ccab:	75 f3                	jne    cca0 <linux_stack_init+0xc0>
+    ccad:	44 89 d0             	mov    %r10d,%eax
+    ccb0:	4c 89 4c 24 48       	mov    %r9,0x48(%rsp)
+    ccb5:	48 89 44 24 68       	mov    %rax,0x68(%rsp)
+    ccba:	48 8b 05 c7 1d 04 00 	mov    0x41dc7(%rip),%rax        # 4ea88 <linux_interp_base>
+    ccc1:	48 c7 44 24 40 03 00 	movq   $0x3,0x40(%rsp)
+    ccc8:	00 00 
+    ccca:	48 89 84 24 88 00 00 	mov    %rax,0x88(%rsp)
+    ccd1:	00 
+    ccd2:	48 8b 05 a7 1d 04 00 	mov    0x41da7(%rip),%rax        # 4ea80 <linux_prog_entry>
+    ccd9:	48 c7 44 24 50 04 00 	movq   $0x4,0x50(%rsp)
+    cce0:	00 00 
+    cce2:	48 85 c0             	test   %rax,%rax
+    cce5:	48 c7 44 24 58 38 00 	movq   $0x38,0x58(%rsp)
+    ccec:	00 00 
+    ccee:	49 0f 44 c0          	cmove  %r8,%rax
+    ccf2:	48 c7 44 24 60 05 00 	movq   $0x5,0x60(%rsp)
+    ccf9:	00 00 
+    ccfb:	48 c7 44 24 70 06 00 	movq   $0x6,0x70(%rsp)
+    cd02:	00 00 
+    cd04:	48 c7 44 24 78 00 10 	movq   $0x1000,0x78(%rsp)
+    cd0b:	00 00 
+    cd0d:	48 c7 84 24 80 00 00 	movq   $0x7,0x80(%rsp)
+    cd14:	00 07 00 00 00 
+    cd19:	48 c7 84 24 90 00 00 	movq   $0x9,0x90(%rsp)
+    cd20:	00 09 00 00 00 
+    cd25:	48 89 84 24 98 00 00 	mov    %rax,0x98(%rsp)
+    cd2c:	00 
+    cd2d:	48 c7 84 24 a0 00 00 	movq   $0xb,0xa0(%rsp)
+    cd34:	00 0b 00 00 00 
+    cd39:	48 c7 84 24 a8 00 00 	movq   $0x3e8,0xa8(%rsp)
+    cd40:	00 e8 03 00 00 
+    cd45:	48 c7 84 24 b0 00 00 	movq   $0xc,0xb0(%rsp)
+    cd4c:	00 0c 00 00 00 
+    cd51:	48 c7 84 24 b8 00 00 	movq   $0x3e8,0xb8(%rsp)
+    cd58:	00 e8 03 00 00 
+    cd5d:	48 c7 84 24 c0 00 00 	movq   $0xd,0xc0(%rsp)
+    cd64:	00 0d 00 00 00 
+    cd69:	48 c7 84 24 c8 00 00 	movq   $0x3e8,0xc8(%rsp)
+    cd70:	00 e8 03 00 00 
+    cd75:	48 c7 84 24 d0 00 00 	movq   $0xe,0xd0(%rsp)
+    cd7c:	00 0e 00 00 00 
+    cd81:	48 c7 84 24 d8 00 00 	movq   $0x3e8,0xd8(%rsp)
+    cd88:	00 e8 03 00 00 
+    cd8d:	48 c7 84 24 e0 00 00 	movq   $0x11,0xe0(%rsp)
+    cd94:	00 11 00 00 00 
+    cd99:	48 c7 84 24 e8 00 00 	movq   $0x64,0xe8(%rsp)
+    cda0:	00 64 00 00 00 
+    cda5:	48 c7 84 24 f0 00 00 	movq   $0x17,0xf0(%rsp)
+    cdac:	00 17 00 00 00 
+    cdb1:	48 c7 84 24 f8 00 00 	movq   $0x0,0xf8(%rsp)
+    cdb8:	00 00 00 00 00 
+    cdbd:	48 c7 84 24 00 01 00 	movq   $0x19,0x100(%rsp)
+    cdc4:	00 19 00 00 00 
+    cdc9:	48 c7 84 24 08 01 00 	movq   $0x5fefe0,0x108(%rsp)
+    cdd0:	00 e0 ef 5f 00 
+    cdd5:	48 c7 84 24 10 01 00 	movq   $0x1f,0x110(%rsp)
+    cddc:	00 1f 00 00 00 
+    cde1:	48 89 ac 24 18 01 00 	mov    %rbp,0x118(%rsp)
+    cde8:	00 
+    cde9:	48 c7 84 24 20 01 00 	movq   $0x0,0x120(%rsp)
+    cdf0:	00 00 00 00 00 
+    cdf5:	48 c7 84 24 28 01 00 	movq   $0x0,0x128(%rsp)
+    cdfc:	00 00 00 00 00 
+    ce01:	49 89 33             	mov    %rsi,(%r11)
+    ce04:	85 ff                	test   %edi,%edi
+    ce06:	7e 27                	jle    ce2f <linux_stack_init+0x24f>
+    ce08:	48 63 f7             	movslq %edi,%rsi
+    ce0b:	31 c0                	xor    %eax,%eax
+    ce0d:	49 89 e3             	mov    %rsp,%r11
+    ce10:	48 c1 e6 03          	shl    $0x3,%rsi
+    ce14:	0f 1f 40 00          	nopl   0x0(%rax)
+    ce18:	49 8b 14 03          	mov    (%r11,%rax,1),%rdx
+    ce1c:	48 89 14 01          	mov    %rdx,(%rcx,%rax,1)
+    ce20:	48 83 c0 08          	add    $0x8,%rax
+    ce24:	48 39 c6             	cmp    %rax,%rsi
+    ce27:	75 ef                	jne    ce18 <linux_stack_init+0x238>
+    ce29:	89 ff                	mov    %edi,%edi
+    ce2b:	48 8d 0c f9          	lea    (%rcx,%rdi,8),%rcx
+    ce2f:	48 c7 01 00 00 00 00 	movq   $0x0,(%rcx)
+    ce36:	48 8d 51 10          	lea    0x10(%rcx),%rdx
+    ce3a:	48 8d 44 24 40       	lea    0x40(%rsp),%rax
+    ce3f:	48 c7 41 08 00 00 00 	movq   $0x0,0x8(%rcx)
+    ce46:	00 
+    ce47:	48 8d bc 24 30 01 00 	lea    0x130(%rsp),%rdi
+    ce4e:	00 
+    ce4f:	90                   	nop
+    ce50:	48 8b 30             	mov    (%rax),%rsi
+    ce53:	48 8b 48 08          	mov    0x8(%rax),%rcx
+    ce57:	48 83 c0 10          	add    $0x10,%rax
+    ce5b:	48 83 c2 10          	add    $0x10,%rdx
+    ce5f:	48 89 72 f0          	mov    %rsi,-0x10(%rdx)
+    ce63:	48 89 4a f8          	mov    %rcx,-0x8(%rdx)
+    ce67:	48 39 c7             	cmp    %rax,%rdi
+    ce6a:	75 e4                	jne    ce50 <linux_stack_init+0x270>
+    ce6c:	48 81 c4 38 01 00 00 	add    $0x138,%rsp
+    ce73:	48 89 d8             	mov    %rbx,%rax
+    ce76:	5b                   	pop    %rbx
+    ce77:	5d                   	pop    %rbp
+    ce78:	c3                   	ret
+    ce79:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+    ce80:	b8 f0 ef 5f 00       	mov    $0x5feff0,%eax
+    ce85:	ba 6d 00 00 00       	mov    $0x6d,%edx
+    ce8a:	66 0f 1f 44 00 00    	nopw   0x0(%rax,%rax,1)
+    ce90:	88 10                	mov    %dl,(%rax)
+    ce92:	0f b6 90 a5 eb a1 ff 	movzbl -0x5e145b(%rax),%edx
+    ce99:	48 83 c0 01          	add    $0x1,%rax
+    ce9d:	84 d2                	test   %dl,%dl
+    ce9f:	75 ef                	jne    ce90 <linux_stack_init+0x2b0>
+    cea1:	b9 f8 ee 5f 00       	mov    $0x5feef8,%ecx
+    cea6:	41 bb f0 ee 5f 00    	mov    $0x5feef0,%r11d
+    ceac:	bb f0 ee 5f 00       	mov    $0x5feef0,%ebx
+    ceb1:	c6 04 25 fb ef 5f 00 	movb   $0x0,0x5feffb
+    ceb8:	00 
+    ceb9:	be 01 00 00 00       	mov    $0x1,%esi
+    cebe:	48 c7 04 24 f0 ef 5f 	movq   $0x5feff0,(%rsp)
+    cec5:	00 
+    cec6:	bd f0 ef 5f 00       	mov    $0x5feff0,%ebp
+    cecb:	bf 01 00 00 00       	mov    $0x1,%edi
+    ced0:	e9 ba fd ff ff       	jmp    cc8f <linux_stack_init+0xaf>
+    ced5:	0f 1f 00             	nopl   (%rax)
+    ced8:	48 83 ee 01          	sub    $0x1,%rsi
+    cedc:	31 c0                	xor    %eax,%eax
+    cede:	e9 5d fd ff ff       	jmp    cc40 <linux_stack_init+0x60>
