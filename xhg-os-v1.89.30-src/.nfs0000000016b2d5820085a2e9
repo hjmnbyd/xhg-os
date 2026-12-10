@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""停滞族重启狩猎批（00:23 班三度改判后续：stall=静默重启，抓三重故障现场）。
+
+原理：v1.89.28 对账批实锤 stall 轮 = 内核在 glxtest 装载中途静默重启
+（串口 [hb] t= 计数回绕，v1.89.27 r2 留档同证）。三重故障无串口输出，
+改用 QEMU -d int,cpu_reset -D 把每次异常/复位落盘，重置前最后的
+异常向量即引爆点。
+
+判读：串口 [hb] t= 回绕 => 重启发生；-D 日志中紧邻 cpu_reset 之前的
+exception 行（v=xx）即故障向量（e=8 双故障、d=13 一般保护、
+c=13? 十进制换算见 intel 表）。
+
+用法：python3 hunt_reset.py [轮数，默认2]
+"""
+import subprocess, time, os, sys
+
+OS = '/root/workspace/projects/2977790/os'
+IMG = '/tmp/ab_img'          # 与对账批同源镜像（v1.89.28）
+SER = '/tmp/hunt_serial.log'
+MON = '/tmp/qmon_hunt'
+DLOG = '/tmp/hunt_int.log'
+ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+
+def hb_resets(path):
+    """返回串口日志里 [hb] t= 回绕次数（t 骤降 >3s 视为一次重启）"""
+    import re
+    if not os.path.exists(path):
+        return 0
+    ts, prev, n = [], 0, 0
+    for m in re.finditer(r'\[hb\] t=(\d+)s', open(path, errors='replace').read()):
+        t = int(m.group(1))
+        if prev and t < prev - 3:
+            n += 1
+        prev = t
+    return n
+
+for rnd in range(1, ROUNDS + 1):
+    for p in (SER, MON, DLOG):
+        if os.path.exists(p):
+            os.remove(p)
+    qcmd = (f'/usr/bin/qemu-system-x86_64 -cpu core2duo -m 1G -smp 2 '
+            f'-drive format=raw,file={IMG}/floppy.img '
+            f'-drive format=raw,file={IMG}/disk2.img '
+            f'-drive format=raw,file={IMG}/disk3.img '
+            f'-serial file:{SER} -display none '
+            f'-monitor unix:{MON},server,nowait '
+            f'-d int,cpu_reset -D {DLOG} '
+            f'> /tmp/hunt_qemu.log 2>&1 &')
+    subprocess.run(qcmd, shell=True, cwd=OS)
+    time.sleep(50)
+    from qmon import Mon
+    m = Mon(unix=MON)
+    m.type('boot', delay=0.25)
+    time.sleep(45)
+    m.type('export DISPLAY=:0', delay=0.25)
+    time.sleep(3)
+    m.type('ffx -no-remote', delay=0.25)
+    # 观察窗：等到 [elfsl] t3 zeroing 出现后再等 90s（重启窗口），或 300s 上限
+    rebooted = False
+    for i in range(100):
+        time.sleep(3)
+        if hb_resets(SER):
+            rebooted = True
+            print(f'round {rnd}: REBOOT caught at +{i*3}s', flush=True)
+            break
+    if not rebooted:
+        print(f'round {rnd}: no reboot in window', flush=True)
+    time.sleep(2)
+    subprocess.run("pkill -f 'hunt'", shell=True)
+    time.sleep(2)
+    # 留档
+    tag = f'hunt{rnd}'
+    subprocess.run(f'cp {SER} {OS}/ff_case_logs/{tag}_serial.log && '
+                   f'cp {DLOG} {OS}/ff_case_logs/{tag}_int.log', shell=True)
+    # 提取每次 cpu_reset 前的最后 6 行异常
+    if os.path.exists(DLOG):
+        lines = open(DLOG, errors='replace').read().splitlines()
+        idxs = [i for i, l in enumerate(lines) if 'cpu_reset' in l.lower()]
+        out = []
+        for ix in idxs:
+            out.extend(lines[max(0, ix - 6):ix + 1])
+            out.append('----')
+        open(f'{OS}/ff_case_logs/{tag}_reset_ctx.log', 'w').write('\n'.join(out))
+        print(f'round {rnd}: {len(idxs)} cpu_reset events; ctx -> ff_case_logs/{tag}_reset_ctx.log', flush=True)
+print('hunt done')

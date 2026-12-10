@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""停滞族重启狩猎批（00:23 班三度改判后续：stall=静默重启，抓三重故障现场）。
+
+原理：v1.89.28 对账批实锤 stall 轮 = 内核在 glxtest 装载中途静默重启
+（串口 [hb] t= 计数回绕，v1.89.27 r2 留档同证）。三重故障无串口输出，
+改用 QEMU -d int,cpu_reset -D 把每次异常/复位落盘，重置前最后的
+异常向量即引爆点。
+
+v1.89.30 决定性实验批：内核 hex 表全摘（console.c 算术出位），
+判读三件事——①[sk] 旧特征值命中消失否；②[sq] 独异哨兵命中否
+（探针自染基线）；③重启消失否。若重启仍现而 [sk] 消失→污染
+另有其源（回审 CS 槽 0x28 线索）；[sk] 仍现→摘除不彻底或用户态
+glibc 同款表经 callee 寄存器进现场。
+
+v1.89.30 班修复（04:23 班教训）：①Mon 连接加重试（round2 driver
+崩因：socket 时序）；②串口/-D 日志直落 ff_case_logs（/tmp 重置
+即失，今夜重置间隔 40-80 分钟）；③每轮 -D 日志即时 gzip；
+④单轮异常不炸整批。
+
+用法：python3 hunt_reset.py [轮数，默认2]
+"""
+import subprocess, time, os, sys, glob
+
+OS = '/root/workspace/projects/2977790/os'
+IMG = '/tmp/ab_img'                      # 与对账批同源镜像（v1.89.30）
+LOGS = f'{OS}/ff_case_logs'
+SER = f'{LOGS}/hunt_serial.log'
+MON = '/tmp/qmon_hunt'
+DLOG = f'{LOGS}/hunt_int.log'
+ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+
+def hb_resets(path):
+    """返回串口日志里 [hb] t= 回绕次数（t 骤降 >3s 视为一次重启）"""
+    import re
+    if not os.path.exists(path):
+        return 0
+    ts, prev, n = [], 0, 0
+    for m in re.finditer(r'\[hb\] t=(\d+)s', open(path, errors='replace').read()):
+        t = int(m.group(1))
+        if prev and t < prev - 3:
+            n += 1
+        prev = t
+    return n
+
+def mon_with_retry(path, tries=10, wait=2):
+    """qmon 连接重试：socket 时序问题（04:23 班 round2 driver 崩因）"""
+    from qmon import Mon
+    last = None
+    for i in range(tries):
+        try:
+            m = Mon(unix=path)
+            m.cmd('info status')          # 试一发，验证连接真可用
+            return m
+        except OSError as e:
+            last = e
+            time.sleep(wait)
+    raise RuntimeError(f'Mon 连接 {tries} 次全败: {last}')
+
+# 起批前：同源镜像就位（/tmp 重置即失，每次起批重拷）
+subprocess.run(f'mkdir -p {IMG} && cp {OS}/boot/floppy.img {OS}/boot/disk2.img '
+               f'{OS}/boot/disk3.img {IMG}/', shell=True, check=True)
+
+for rnd in range(1, ROUNDS + 1):
+    for p in (SER, MON, DLOG):
+        if os.path.exists(p):
+            os.remove(p)
+    try:
+        qcmd = (f'/usr/bin/qemu-system-x86_64 -cpu core2duo -m 1G -smp 2 '
+                f'-drive format=raw,file={IMG}/floppy.img '
+                f'-drive format=raw,file={IMG}/disk2.img '
+                f'-drive format=raw,file={IMG}/disk3.img '
+                f'-serial file:{SER} -display none '
+                f'-monitor unix:{MON},server,nowait '
+                f'-d int,cpu_reset -D {DLOG} '
+                f'> /tmp/hunt_qemu.log 2>&1 &')
+        subprocess.run(qcmd, shell=True, cwd=OS)
+        time.sleep(50)
+        m = mon_with_retry(MON)
+        m.type('boot', delay=0.25)
+        time.sleep(45)
+        m.type('export DISPLAY=:0', delay=0.25)
+        time.sleep(3)
+        m.type('ffx -no-remote', delay=0.25)
+        # 观察窗：等到 [elfsl] t3 zeroing 出现后再等 90s（重启窗口），或 300s 上限
+        rebooted = False
+        for i in range(100):
+            time.sleep(3)
+            if hb_resets(SER):
+                rebooted = True
+                print(f'round {rnd}: REBOOT caught at +{i*3}s', flush=True)
+                break
+        if not rebooted:
+            print(f'round {rnd}: no reboot in window', flush=True)
+        time.sleep(2)
+    except Exception as e:
+        print(f'round {rnd}: DRIVER ERROR {e!r}（继续下一轮）', flush=True)
+    finally:
+        subprocess.run("pkill -f 'qemu-sys[x]tem'", shell=True)
+        time.sleep(2)
+    # 留档（串口/-D 已直落 ff_case_logs，这里改名+压缩）
+    tag = f'hunt{rnd}'
+    if os.path.exists(SER):
+        subprocess.run(f'cp {SER} {LOGS}/{tag}_serial.log', shell=True)
+    if os.path.exists(DLOG):
+        subprocess.run(f'cp {DLOG} {LOGS}/{tag}_int.log && gzip -f {LOGS}/{tag}_int.log',
+                       shell=True)
+        # 提取每次 cpu_reset 前的最后 6 行异常
+        try:
+            import gzip as gz
+            opener = gz.open if os.path.exists(f'{LOGS}/{tag}_int.log.gz') else open
+            lines = opener(f'{LOGS}/{tag}_int.log' +
+                           ('.gz' if os.path.exists(f'{LOGS}/{tag}_int.log.gz') else ''),
+                           'rt', errors='replace').read().splitlines()
+            idxs = [i for i, l in enumerate(lines) if 'cpu reset' in l.lower()]
+            out = []
+            for ix in idxs:
+                out.extend(lines[max(0, ix - 6):ix + 1])
+                out.append('----')
+            open(f'{LOGS}/{tag}_reset_ctx.log', 'w').write('\n'.join(out))
+            print(f'round {rnd}: {len(idxs)} cpu_reset events; ctx -> ff_case_logs/{tag}_reset_ctx.log', flush=True)
+        except Exception as e:
+            print(f'round {rnd}: ctx 提取失败 {e!r}', flush=True)
+print('hunt done')

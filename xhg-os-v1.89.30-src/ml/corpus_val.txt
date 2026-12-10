@@ -1,0 +1,46 @@
+问：网页news.cn
+答：web news.cn
+问：game.sav里写了啥
+答：read game.sav
+问：显示todo.txt
+答：read todo.txt
+问：说XHG大法好
+答：echo XHG大法好
+问：密码规则是什么
+答：pwinfo
+问：su
+答：su
+问：磁盘上都有啥
+答：mls
+问：输出XHG大法好
+答：echo XHG大法好
+问：把学试学世加测你写进xhg.txt
+答：write xhg.txt 学试学世加测你
+问：dhcp一下
+答：dhcp
+问：把readme.md删了
+答：del readme.md
+问：有哪些任务
+答：tasks
+问：看看readme.md的内容
+答：read readme.md
+问：新建readme.md写上密呀习密密码密
+答：write readme.md 密呀习密密码密
+问：换成中文
+答：lang cn
+问：进桌面
+答：desktop
+问：屏幕花了我擦一下
+答：clear
+问：todo.txt里写了啥
+答：read todo.txt
+问：ai 今天天气怎么样
+答：ai 今天天气怎么样
+问：读一下xhg.txt
+答：read xhg.txt
+问：当前目录有什么
+答：ls
+问：help一下
+答：help
+问：把呀学试你试你习试世写进game.sav
+答：write game.sav 呀学试你试你习试世
