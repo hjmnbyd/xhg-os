@@ -1,0 +1,14 @@
+corpus 25881 bytes
+resumed from step 1800 lr 0.00020
+step 1820 loss 1.0288 lr 0.00020 elapsed 45s
+step 1840 loss 1.1877 lr 0.00020 elapsed 89s
+step 1860 loss 1.1479 lr 0.00020 elapsed 134s
+step 1880 loss 1.1620 lr 0.00020 elapsed 178s
+step 1900 loss 1.0472 lr 0.00020 elapsed 223s
+step 1920 loss 1.1113 lr 0.00020 elapsed 268s
+step 1940 loss 0.9866 lr 0.00020 elapsed 313s
+step 1960 loss 1.0410 lr 0.00020 elapsed 357s
+step 1980 loss 0.9047 lr 0.00020 elapsed 402s
+step 2000 loss 1.3235 lr 0.00020 elapsed 447s
+ckpt saved at step 2000
+saved model_big.bin
