@@ -66,6 +66,19 @@ global pf_stub
 global default_stub
 global default_stub_ec
 extern default_handler
+; v1.89.45 [nest] 异常嵌套抓捕：r0061 判读⑤——三轮异常风暴终点 IP 恒=
+; default_stub_ec 入口（桩内再异常→DF→Triple，第一现场被风暴抹掉）。
+; 计数器在两个兜底桩入口各 +1：≥2 即「桩内再异常」现行，调 C 侧
+; exc_nest_dump 倾倒首帧（[nest] ec/rip/cs/rfl/rsp/ss）后蓄意三重
+; 故障重启——现场留在串口日志，REBOOT 语义不变，批驱动照常收轮。
+; 计数器在 default_handler 回 shell 前清零（正常兜底不累积）。
+extern g_exc_nest
+extern exc_nest_dump
+section .data
+align 8
+exc_zero_idt:   dw 0            ; limit=0
+                dq 0            ; base=0 —— lidt 它再 int3 = 蓄意三重故障
+section .text                   ; 切回代码段（本文件此前全在默认 .text）
 
 kb_stub:
     KPTI_ENTER
@@ -226,6 +239,15 @@ pf_stub:
 ; idt.c 把 #DF/#TS/#NP/#SS/#GP/#AC/#CP 指到它。
 default_stub:
     KPTI_ENTER
+    inc byte [rel g_exc_nest]       ; v1.89.45 [nest]
+    cmp byte [rel g_exc_nest], 1
+    jbe .go
+    mov rdi, rsp
+    xor esi, esi
+    call exc_nest_dump              ; 嵌套现行：倾倒首帧（无 ec 帧 rip 在 [0]）
+    lidt [rel exc_zero_idt]
+    int3                            ; 蓄意三重故障重启，现场已留串口
+.go:
     push rax
     push rcx
     push rdx
@@ -247,6 +269,15 @@ default_stub:
 
 default_stub_ec:
     KPTI_ENTER_EC
+    inc byte [rel g_exc_nest]       ; v1.89.45 [nest]
+    cmp byte [rel g_exc_nest], 1
+    jbe .go
+    mov rdi, rsp
+    mov esi, 1
+    call exc_nest_dump              ; 嵌套现行：倾倒首帧（带 ec 帧 ec=[0] rip=[1]）
+    lidt [rel exc_zero_idt]
+    int3                            ; 蓄意三重故障重启，现场已留串口
+.go:
     push rax
     push rcx
     push rdx
@@ -271,6 +302,7 @@ default_stub_ec:
 ; 完整保现场 → 调每核调度器（ap_sched_tick，账本在 sched.c）→
 ; 恢复现场 → iretq。EOI 在调度器里统一写 LAPIC。
 extern ap_sched_tick
+extern ap_frame_check_fail  ; v1.89.43 [frchk] 帧自检倾倒（sched.c）
 global ap_timer_stub
 ap_timer_stub:
     push rax
@@ -292,6 +324,18 @@ ap_timer_stub:
     call ap_sched_tick      ; 返回（可能换成的）任务现场指针
     mov rsp, rax
     add rsp, 8              ; 跳过旧的 call 返回地址
+    ; v1.89.43 [frchk]：iret 帧自检——「帧移位一槽」假说现场实锤。
+    ; 此刻 rsp 指向 r15 槽：+120=RIP、+128=CS、+136=RFLAGS。
+    ; CS 槽非 0x18/0x33（内核/用户码段）即调 C 侧倾倒全帧再照常
+    ; iretq；若移位真发生，这里会抓到 CS 槽=RFLAGS(0x202) 的现行。
+    mov rax, [rsp+128]      ; CS 槽
+    cmp rax, 0x18
+    je .ap_frchk_ok
+    cmp rax, 0x33
+    je .ap_frchk_ok
+    mov rdi, rsp            ; 帧基址（r15 槽）
+    call ap_frame_check_fail
+.ap_frchk_ok:
     pop r15
     pop r14
     pop r13

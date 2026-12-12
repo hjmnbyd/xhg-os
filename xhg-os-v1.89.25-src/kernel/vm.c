@@ -179,6 +179,7 @@ static void vm_reload_cr3(void) {
 
 /* 页错误恢复：打印一句就跳回 shell 主循环（不返回） */
 static void pf_recover(void) {
+    g_exc_nest = 0;              /* v1.89.45：所有回收路径汇点，嵌套账清零防残留误报 */
     console_set_color(0x0C);
     printf("[vm] shell survived, back to prompt.\n");
     console_set_color(0x0F);
@@ -405,7 +406,44 @@ halt:
         }
     }
     console_set_color(0x0F);
-    for (;;) asm volatile("cli; hlt");
+    /* v1.89.29 修复（pf 路径 hold_sched 泄漏案）：致命停机前清本核封锁账。
+     * 实锤：v1.89.28 对账批 r1 pf 后 [sv] i=0/3/4 h=2——halt 路径
+     * sched_hold(1) 一笔 + shell 包命令的 hold(1) 一笔，两笔账无人消，
+     * core 0 从此禁止换人，runnable 任务全饿死（[sv] 5s 告警坐实）。
+     * 同时死循环 cli;hlt 改 sti;hlt：cli 连时钟中断一起屏蔽，即使
+     * hold 清了调度器 tick 也进不来，照样不换人；sti 后核保持活着，
+     * 停机任务被切走后系统继续跑（压测里 pf 轮后还能接着判读）。 */
+    sched_hold_release();
+    for (;;) asm volatile("sti; hlt");
+}
+
+/* v1.89.45 [nest] 异常嵌套抓捕账本：isr.asm 两个兜底桩入口计数，
+ * ≥2 = 桩内再异常（r0061 判读⑤的风暴第一现场），isr.asm 调
+ * exc_nest_dump 倾倒首帧后蓄意三重故障。default_handler 正常兜底
+ * 回 shell 前清零。 */
+u8 g_exc_nest = 0;
+void exc_nest_dump(u64 *sp, int has_ec) {
+    /* 调用点在 15 连 push 之前：sp 直指 CPU 帧。
+     * 带 ec 帧：sp[0]=ec sp[1]=RIP sp[2]=CS sp[3]=RFLAGS sp[4]=RSP sp[5]=SS；
+     * 无 ec 帧：整体前移一槽（RIP 在 sp[0]）。 */
+    if (has_ec) {
+        serial_puts("[nest] d="); serial_putint(g_exc_nest);
+        serial_puts(" ec="); serial_puthex64(sp[0]);
+        serial_puts(" rip="); serial_puthex64(sp[1]);
+        serial_puts(" cs="); serial_puthex64(sp[2]);
+        serial_puts(" rfl="); serial_puthex64(sp[3]);
+        serial_puts(" rsp="); serial_puthex64(sp[4]);
+        serial_puts(" ss="); serial_puthex64(sp[5]);
+        serial_puts("\n");
+    } else {
+        serial_puts("[nest] d="); serial_putint(g_exc_nest);
+        serial_puts(" noec rip="); serial_puthex64(sp[0]);
+        serial_puts(" cs="); serial_puthex64(sp[1]);
+        serial_puts(" rfl="); serial_puthex64(sp[2]);
+        serial_puts(" rsp="); serial_puthex64(sp[3]);
+        serial_puts(" ss="); serial_puthex64(sp[4]);
+        serial_puts("\n");
+    }
 }
 
 /* v1.13：兜底异常处理（0~31 号，#PF 除外）。
@@ -426,6 +464,7 @@ void default_handler(u64 *sp, int has_ec) {
     printf("[cpu] back to shell.\n");
     console_set_color(0x0F);
     sched_hold(0);
+    g_exc_nest = 0;              /* v1.89.45：正常兜底不累积嵌套账 */
     pf_recover();                /* noreturn */
 }
 
@@ -598,10 +637,52 @@ void vm_user_reset_range(u64 va, u64 len) {
  * 行为与盲写一致；未映射页本来就没有旧数据可清，跳过即对。 */
 void vm_user_zero_present(u64 lo, u64 hi) {
     for (u64 a = lo & ~0xFFFUL; a < hi; a += 0x1000) {
+        /* v1.89.44 [zp] 清零进度探针：每 1MB 一行——r0060 四轮全死在
+         * 本循环内（[elfsl] t3 zeroing 后无 zeroed），粗定位死点页区间。 */
+        if ((a & 0xFFFFFUL) == 0) {
+            serial_puts("[zp] a="); serial_puthex64(a);
+            serial_puts(" t="); serial_putint(sched_cur_task());
+            serial_puts("\n");
+        }
         u64 pt = user_pt_for(a);
         if (!pt) continue;
         u64 *e = &((u64 *)pt)[(a >> 12) & 0x1FF];
-        if (!(*e & 0x000FFFFFFFFFF000UL)) continue;   /* 未映射：跳过 */
+        u64 phys = *e & 0x000FFFFFFFFFF000UL;
+        if (!phys) continue;   /* 未映射：跳过 */
+        /* v1.89.34 [zo] 清零产权审计：用户区页的物理必须落在用户区
+         * 本体（恒等）或 memfd 池（0x7B00000~0x7F00000，fork 继承的
+         * 共享映射合法在册）。指到内核堆(0x3E00000+)/内核镜像即页表
+         * 被踩或陈旧映射——倾倒现场并拒绝落写，把三重故障变成留痕跳过。 */
+        /* v1.89.40：子空间合法物理白名单收敛——fork 副本区
+         * （build_child_cr3：0x200000~0x400000→0x3700000、
+         * 0x400000~0x600000→0x3900000）与 exec arena
+         * （build_exec_cr3：EXEC_ARENA_BASE=0x4600000，scratch
+         * 0x600000~0x2000000 的物理页领自 arena，窗口至 0x8000000）
+         * 都是在册合法目标。r2238 批 t=3 十二连 [zo]=副本区误报；
+         * r0033 批（副本区放行后）露出被 12 条上限盖住的 arena 族
+         * （0x600000→0x4630000）——两族都是探针设计缺口，非腐败。
+         * 主空间仍只认恒等+memfd 池。 */
+        int zo_child = (cur_user_cr3() != CR3_MAIN);
+        /* v1.89.45 收紧：主空间恒等区从「phys < 0x3600000」改为
+         * 「phys == a」——旧口径下用户 PTE 若被踩/陈旧指到内核镜像
+         * 物理页（0x400000~0x406xxxx 同在 0x3600000 内），清零会静默
+         * 糊掉内核且审计不报。恒等区本义就是 VA=phys，按本义验。
+         * r0061 判读⑦a 方向：exec 清零窗口动内核侧账本的嫌疑口之一。 */
+        int zo_ok = phys == a ||
+            (phys >= 0x7B00000UL && phys < 0x7F00000UL) ||
+            (zo_child && phys >= 0x3700000UL && phys < 0x3B00000UL) ||
+            (zo_child && phys >= 0x4600000UL && phys < 0x8000000UL);
+        if (!zo_ok) {
+            static u8 zo_n;
+            if (zo_n < 12) {
+                zo_n++;
+                serial_puts("[zo] a="); serial_puthex64(a);
+                serial_puts(" pte="); serial_puthex64(*e);
+                serial_puts(" t="); serial_putint(sched_cur_task());
+                serial_puts("\n");
+            }
+            continue;          /* 防御：不写 */
+        }
         u64 *v = (u64 *)a;
         for (u32 k = 0; k < 512; k++) v[k] = 0;
     }

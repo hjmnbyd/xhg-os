@@ -76,6 +76,8 @@ u64  vm_kaslr_base(void);                  /* v1.61：KASLR 物理基址（信�
 void vm_map_device(u64 phys);              /* v1.2：设备 MMIO 映进内核（2MB 大页） */
 void pf_handler(u64 *sp);                  /* 页错误处理（isr.asm 调） */
 void default_handler(u64 *sp, int has_ec); /* v1.13：兜底异常（#UD 等），回 shell */
+extern u8 g_exc_nest;                      /* v1.89.45：异常嵌套计数（isr.asm 桩入口维护） */
+void exc_nest_dump(u64 *sp, int has_ec);   /* v1.89.45：嵌套现行首帧倾倒（isr.asm 调） */
 /* ---- v1.34：用户区 W^X（代码页只读可执行，数据页可写禁执行） ---- */
 void vm_user_reset(void);                  /* 全部解锁回默认（换程序前调） */
 void vm_user_reset_range(u64 va, u64 len); /* 区间解锁（装 ld.so 等局部清场用） */
@@ -321,6 +323,7 @@ struct kapi {                      /* 内核借给程序的功能表 */
 
 /* ---- v1.1：ring 3 用户态 ---- */
 void gdt_user_init(void);              /* 重建 GDT：用户段 + TSS */
+void gdt_ap_load(void);                /* v1.89.35：AP 上岗装内核 GDT+TSS */
 void enter_user(u64 entry, u64 stack); /* iretq 降级进用户程序（exit 时回来） */
 u64  int80_handler(u64 nr, u64 a1, u64 a2, u64 a3, u64 *iret);
 void user_resume(void);                /* 用户程序 exit 后的 ring 0 落脚点 */

@@ -80,6 +80,23 @@ static int dead[MAX_TASKS];     /* v1.18：任务跑完了，等下个 tick 收�
  * slice_left 一律按 prio 重装，阻塞多久都不吃亏。 */
 static u8 blocked[MAX_TASKS];
 static const char *wchan[MAX_TASKS];
+/* v1.89.26：睡前的唤醒不丢——waker 在目标还没 block 时到的 wake
+ * 记在这本账上，目标下次 sched_block 时销账直接不睡（回去复查
+ * 条件）。停滞族根因之一就是这里丢账：WAIT 挂号到 sched_block
+ * 之间隔着慢速串口打印，-smp 2 下 waker 的 WAKE 落进窗口就被
+ * 「没睡就不吵」一口吞掉，等待者睡到天荒地老。 */
+static u8 pending_wake[MAX_TASKS];
+
+/* v1.89.28：调度器丢任务案探针账本——last_run=任务上次成为 runnable
+ * （spawn/唤醒）或被排班的 tick；starved_rep=饥饿告警已报标记（每轮
+ * 事件只报一次，防刷屏）。排班/唤醒/收尸三处销账。 */
+static u32 last_run[MAX_TASKS];
+static u8 starved_rep[MAX_TASKS];
+static void ptag(const char *s, int v) { serial_puts(s); serial_putint(v); }
+static void sched_note_runnable(int slot) {
+    last_run[slot] = sys_ticks;
+    starved_rep[slot] = 0;
+}
 
 static u64 stack_a[2048] __attribute__((aligned(16)));
 static u64 stack_b[2048] __attribute__((aligned(16)));
@@ -121,6 +138,8 @@ void tasks_init(void) {
         dead[i] = 0;
         blocked[i] = 0;           /* v1.69：状态机账本清零 */
         wchan[i] = 0;
+        pending_wake[i] = 0;      /* v1.89.26：唤醒待领账本一并清零 */
+        last_run[i] = 0; starved_rep[i] = 0;   /* v1.89.28：探针账本清零 */
     }
     tasks[1].core = 1;            /* v1.63：heartbeat 搬到 AP——两颗核都有活干 */
     shstk_init();                 /* v1.64：影子栈账本清零（各槽全空） */
@@ -151,6 +170,8 @@ int sched_spawn(void (*fn)(void)) {
     tasks[slot].proc = 0;
     shstk_reset(slot);            /* v1.64：新任务影子栈从空账本起步 */
     blocked[slot] = 0; wchan[slot] = 0;   /* v1.69：新任务从可跑状态起步 */
+    pending_wake[slot] = 0;               /* v1.89.26：新槽不领旧账 */
+    sched_note_runnable(slot);            /* v1.89.28：runnable 起算 */
     return slot;
 }
 
@@ -185,17 +206,32 @@ int sched_add_task(void *proc, u64 runtime_rsp, void (*rip)(void), const char *n
     tasks[slot].proc = proc;
     shstk_reset(slot);            /* v1.64：新任务影子栈从空账本起步 */
     blocked[slot] = 0; wchan[slot] = 0;   /* v1.69：新任务从可跑状态起步 */
+    pending_wake[slot] = 0;               /* v1.89.26：新槽不领旧账 */
+    sched_note_runnable(slot);            /* v1.89.28：runnable 起算 */
     return slot;
 }
 
-void sched_mark_dead(void) { dead[cur_core[smp_cur_core()]] = 1; }
+/* v1.89.45 [dm] dead 账本写入留痕：r0061 判读③——dead[2] 黑标记
+ * 3/3 崩溃轮复现且无合法写入方。合法写入从此逐笔留痕，与 [dt]
+ * 变迁审计对账：[dt] 报了变迁却没有对应 [dm]，即野写实锤。 */
+void sched_mark_dead(void) {
+    int i = cur_core[smp_cur_core()];
+    serial_puts("[dm] self i="); serial_putint(i);
+    serial_puts(" c="); serial_putint(smp_cur_core());
+    serial_puts("\n");
+    dead[i] = 1;
+}
 int  sched_cur_task(void) { return cur_core[smp_cur_core()]; }
 
 /* v1.67：按进程档案指针对号标记死亡——主进程退场收全家线程用
  * （线程自己不在跑，没法调 sched_mark_dead，得从外面点名） */
 void sched_kill_by_proc(void *proc) {
     for (int i = 0; i < MAX_TASKS; i++)
-        if (tasks[i].rsp && tasks[i].proc == proc) { dead[i] = 1; return; }
+        if (tasks[i].rsp && tasks[i].proc == proc) {
+            serial_puts("[dm] kill i="); serial_putint(i);
+            serial_puts("\n");
+            dead[i] = 1; return;
+        }
 }
 
 /* v1.67：主进程档案挂到 shell 任务（0 号槽）——
@@ -214,6 +250,14 @@ void sched_task0_set_proc(void *proc) { tasks[0].proc = proc; }
 void sched_block(const char *chan) {
     int my = smp_cur_core();
     int cur = cur_core[my];
+    /* v1.89.26：睡前先查唤醒待领账——block 还没挂牌时到的 wake
+     * 都记在 pending_wake 上（sched_wake_slot），这里销账直接不睡，
+     * 回到调用方的等待循环复查条件。窗口②的堵法。 */
+    if (pending_wake[cur]) {
+        pending_wake[cur] = 0;
+        serial_puts("[pwx] task="); serial_putint(cur); serial_puts("\n");
+        return;
+    }
     blocked[cur] = 1;
     wchan[cur] = chan;
     /* v1.89.10 诊断（e26r）：阻塞原因串口镜像——e26q 里 firefox 主
@@ -225,9 +269,30 @@ void sched_block(const char *chan) {
 
 void sched_wake_slot(int slot) {
     if (slot < 0 || slot >= MAX_TASKS || !tasks[slot].rsp) return;
-    if (!blocked[slot]) return;          /* 没睡就不吵 */
+    if (!blocked[slot]) {
+        /* v1.89.26：没睡也不丢——记到待领账上，目标下次
+         * sched_block 时销账不睡。原来这里直接 return，等于把
+         * 落在「挂号→block」窗口里的 WAKE 扔掉（停滞族根因）。 */
+        pending_wake[slot] = 1;
+        /* v1.89.27 [pw+] 探针：落账留痕——停滞对账时 [pw+] 后既无
+         * [pwx]（销账）也无 [wake]（当面唤醒）= 账记了没人领。 */
+        serial_puts("[pw+] slot="); serial_putint(slot); serial_puts("\n");
+        /* v1.89.26 双查：目标可能恰在 sched_block 查账与置
+         * blocked 之间——账记下了它却已睡下，再没人看这本账。
+         * 重读 blocked，已睡下就当面销账走正常唤醒。 */
+        if (blocked[slot]) {
+            pending_wake[slot] = 0;
+            blocked[slot] = 0;
+            wchan[slot] = 0;
+            sched_note_runnable(slot);   /* v1.89.28：runnable 起算 */
+            serial_puts("[wake] task="); serial_putint(slot); serial_puts("\n");
+        }
+        return;
+    }
     blocked[slot] = 0;
     wchan[slot] = 0;
+    pending_wake[slot] = 0;              /* v1.89.26：正常唤醒销旧账 */
+    sched_note_runnable(slot);           /* v1.89.28：runnable 起算 */
     /* 若它恰好还是某颗核的「当前」（刚 block 还没来得及被切走，
      * 叫醒的又是中断现场），清了标记即可——下个 tick 它照常
      * 恢复，等待循环自己复查条件。 */
@@ -266,6 +331,7 @@ int sched_kill(int n) {
     tasks[n].stack_base = 0;
     shstk_reset(n);               /* v1.64：杀任务也清影子栈账本 */
     blocked[n] = 0; wchan[n] = 0; /* v1.69：槽位回收，状态一并清 */
+    pending_wake[n] = 0;          /* v1.89.26：待领唤醒一并作废 */
     return 0;
 }
 
@@ -342,13 +408,141 @@ static void frame_check(const char *when, int idx, u64 *P) {
 
 /* v1.63：每核调度主体。BSP 的 PIT（经 IOAPIC）进 0 号核，
    AP 的 LAPIC 本地定时器进 1 号核——同一套账本，各转各的。 */
+
+/* v1.89.34：[bf] 坏帧检测（v1.89.31~33）摘除——10:23 班定谳其零命中、
+ * 无侦测力（坏帧生成于 do_sched_tick 进门扫描之后窗口），腾出闸门
+ * text 空间给 [ts]/[zo] 双哨兵。历史结论存 knowledge.md 停滞案条目。 */
+
+/* v1.89.34 [ts] 任务表哨兵：每 tick 全表核对 tasks[i].rsp 是否仍落在
+ * 各自栈区间内（静态栈 stack_a/stack_b，或 stack_base 记账的 kmalloc 栈）。
+ * 依据（10:23 班定谳）：两轮重启故障 SP 全落内核堆基 0x3E00008~0x3e000c0
+ * （首块头部+早期数据区），即 tasks[cur].rsp 被写成堆指针后经
+ * ap_timer_stub 的 mov rsp,rax 上任摔死。全部合法写入点（build_frame/
+ * rsp-8/收尸清零）都在栈区间内，本审计零误报。纯观察，不改调度行为。
+ * v1.89.34a 白名单修订（12:23 班首轮实测教训）：syscall/syscall 进入
+ * 路径上被 tick 打断的任务，其现场合法落在 sys_stack（TSS rsp0 中断栈）
+ * 或 sysc_stack（syscall 栈，linuxabi.c 32KB）——首轮两处 [ts] 命中
+ * （rsp=0x4060d58 入 sys_stack、0x4077478 入 sysc_stack）即此误报，
+ * 重启后时代 shell vfork 中被打断所致。两张栈入白名单后零误报。 */
+extern u64 kpti_stack_addr(void);          /* gdt.c：sys_stack 基址（8KB） */
+extern u64 kpti_sysc_stack_addr(void);     /* linuxabi.c：sysc_stack 基址（32KB） */
+static u8 ts_n = 0;
+static void ts_audit(void)
+{
+    if (ts_n >= 8) return;
+    u64 ss_lo = kpti_stack_addr(),  ss_hi = ss_lo + 8192;    /* sys_stack[1024] */
+    u64 sc_lo = kpti_sysc_stack_addr(), sc_hi = sc_lo + 32768; /* sysc_stack[4096] */
+    for (int i = 0; i < MAX_TASKS; i++) {
+        u64 rsp = tasks[i].rsp;
+        if (!rsp) continue;
+        /* v1.89.35：在跑任务跳过（16:23 班 r1423 判读定谳的第二类缺口）。
+         * 双核「当前」任务的 tasks[i].rsp 是上次切走时的旧帧，不维护
+         * 实时值，两类实测命中都属此列：i=0 shell 在用户态时账本落
+         * 用户区顶；i=2 进程任务被中断在进程内核栈（proc.c 另一块
+         * kmalloc，不在槽栈白名单）上，账本落槽栈下方堆区。跳过双核
+         * 在跑任务后，剩余命中=真账本踩踏，哨兵零误报。 */
+        if (i == cur_core[0] || i == cur_core[1]) continue;
+        if (rsp >= ss_lo && rsp < ss_hi) continue;   /* syscall 进门暂态 */
+        if (rsp >= sc_lo && rsp < sc_hi) continue;   /* syscall 栈暂态 */
+        u64 lo, hi;
+        if (tasks[i].stack_base) {
+            lo = (u64)tasks[i].stack_base;
+            hi = lo + SPAWN_STACK_U64 * 8;   /* spawn 8KB / add_task 4KB 统一按 8KB 上界 */
+        } else if (i == 0) {
+            lo = (u64)stack_a; hi = lo + sizeof(stack_a);
+        } else if (i == 1) {
+            lo = (u64)stack_b; hi = lo + sizeof(stack_b);
+        } else {
+            lo = hi = 0;   /* 槽位≥2 无栈记账但 rsp 非零：本身就是异常，落告警 */
+        }
+        if (rsp >= lo && rsp < hi) continue;
+        ts_n++;
+        serial_puts("[ts] i=");  serial_putint(i);
+        serial_puts(" c=");      serial_putint((int)tasks[i].core);
+        serial_puts(" rsp=");    serial_puthex64(rsp);
+        serial_puts(" lo=");     serial_puthex64(lo);
+        serial_puts(" t=");      serial_putint((int)sys_ticks);
+        serial_puts("\n");
+        if (ts_n >= 8) break;
+    }
+}
+
+/* v1.89.43 [frchk]：AP iret 帧自检失败倾倒——「帧移位一槽」假说的现场
+ * 实锤器（08:23 班交班件）。isr.asm ap_timer_stub 在恢复现场前查 iret
+ * 帧的 CS 槽，非 0x18/0x33 即调到这里，倾倒全帧后返回照常 iretq
+ * （崩不崩交给现场，证据已落串口）。frame 布局：[0..14]=r15..rax，
+ * [15]=RIP [16]=CS [17]=RFLAGS [18]=RSP [19]=SS。 */
+void ap_frame_check_fail(u64 *frame) {
+    static int frchk_n = 0;
+    static u64 frchk_t0 = 0;
+    if (frchk_n >= 4) return;          /* 防风暴：最多倾倒 4 帧 */
+    if (frchk_n == 0 || sys_ticks - frchk_t0 > 1000) frchk_t0 = sys_ticks;
+    frchk_n++;
+    ptag("[frchk] n=", frchk_n);
+    serial_puts(" t="); serial_putint((int)sys_ticks);
+    serial_puts(" core="); serial_putint((int)cur_core[1]);
+    serial_puts("\n");
+    serial_puts("  iret: RIP="); serial_puthex64(frame[15]);
+    serial_puts(" CS=");  serial_puthex64(frame[16]);
+    serial_puts(" RFL="); serial_puthex64(frame[17]);
+    serial_puts(" RSP="); serial_puthex64(frame[18]);
+    serial_puts(" SS=");  serial_puthex64(frame[19]);
+    serial_puts("\n");
+    static const char *rn[15] = {"r15","r14","r13","r12","rbp","rbx",
+                                 "r11","r10","r9","r8","rdi","rsi",
+                                 "rdx","rcx","rax"};
+    for (int k = 0; k < 15; k++) {
+        serial_puts("  "); serial_puts(rn[k]); serial_puts("=");
+        serial_puthex64(frame[k]);
+        serial_puts((k % 3 == 2) ? "\n" : "  ");
+    }
+}
+
 static u64 do_sched_tick(int core, u64 rsp) {
     irq_eoi();                   /* v1.63：应答统一走 LAPIC（IOAPIC 模式）或 8259 */
     if (core == 0) sys_ticks++;
     else ap_ticks++;             /* v1.62 起的心跳账本：AP 每 tick 记一拍 */
+    /* v1.89.42：AP 每 tick 重载 CR3 兜底——内核页表运行期变更（用户
+     * 程序装载/堆增长/页表池分配）从不向 AP 击落，AP 自蹦机时代后
+     * 也不重载 CR3，陈旧翻译在 v1.89.41 给 AP 开缓存后即刻化
+     * （r0052 四崩：r1 gfx_scroll PF e=0008 CR2=0x2000、r3 CR2=
+     * 0xffffffff 风暴、r5/r6 CS=0x50 蹦床残影）。每 tick 全量冲刷，
+     * 陈旧翻译存活上限=1 个 tick；代价仅 AP 心跳自身的 TLB 重填。 */
+    if (core == 1) {
+        u64 cr3v;
+        asm volatile("mov %%cr3, %0" : "=r"(cr3v));
+        asm volatile("mov %0, %%cr3" :: "r"(cr3v));
+    }
     if (!sched_ready)            /* 任务表还没建好（AP 早起）——只应答不调度 */
-        return rsp;
+        return rsp - 8;           /* v1.89.43：地雷拆除——原 `return rsp` 少减 8，
+                                     桩侧 add rsp,8 后现场整体上移一槽，iretq 把
+                                     RFLAGS 当 CS 消费（GP e=0200=0x202&0xFFFC），
+                                     与 08:23 班栈帧审计的算术实锤严丝合缝。
+                                     正确账目：返回值须指向 skip 槽（call 压入的
+                                     返回地址位），桩再 +8 跳过才落在 r15 槽。 */
     int cur = cur_core[core];
+    ts_audit();                  /* v1.89.34 [ts]：任务表哨兵，抓 rsp 账本变坏 */
+    /* v1.89.45 [dt] dead 账本变迁审计：每 tick 全表对账 0→1 变迁，
+     * 打槽号/两核当前任务/阻塞态/任务名。与 [dm] 写入留痕对账——
+     * 变迁无对应 [dm] 即野写（r0061 判读⑦a：黑标记写入者追捕）。 */
+    {
+        static u8 dead_snap[MAX_TASKS];
+        static u8 dt_n;
+        for (int i = 0; i < MAX_TASKS; i++) {
+            if (dead[i] && !dead_snap[i]) {
+                dead_snap[i] = 1;
+                if (dt_n < 40) {
+                    dt_n++;
+                    serial_puts("[dt] i="); serial_putint(i);
+                    serial_puts(" c0="); serial_putint(cur_core[0]);
+                    serial_puts(" c1="); serial_putint(cur_core[1]);
+                    serial_puts(" blk="); serial_putint(blocked[i]);
+                    serial_puts(" n="); serial_puts(tasks[i].name ? tasks[i].name : "?");
+                    serial_puts("\n");
+                }
+            } else if (!dead[i]) dead_snap[i] = 0;
+        }
+    }
     /* v1.63：AP 第一声闹钟——直接跳进自己的任务（heartbeat），
        hlt 循环的现场不要了（smp_ap_main 反正不回头） */
     if (core == 1 && !ap_entered) {
@@ -362,6 +556,10 @@ static u64 do_sched_tick(int core, u64 rsp) {
     for (int i = 0; i < MAX_TASKS; i++) {
         if (!dead[i] || tasks[i].core != core) continue;
         dead[i] = 0;
+        /* v1.89.28 [reap]：收尸留痕——嫌疑②「task 3 被静默收尸」
+         * 从此有账：停滞轮若见 [reap] i=3 即实锤，无 [reap] 而槽空
+         * 则另有丢失机制。 */
+        ptag("[rp] i=", i); serial_puts("\n");
         if (tasks[i].proc) {
             proc_task_dead(tasks[i].proc);
             tasks[i].proc = 0;
@@ -370,6 +568,7 @@ static u64 do_sched_tick(int core, u64 rsp) {
         tasks[i].name = 0;
         shstk_reset(i);           /* v1.64：收尸时把影子栈账本一并清了 */
         blocked[i] = 0; wchan[i] = 0;   /* v1.69：状态账本一并清 */
+        pending_wake[i] = 0;            /* v1.89.26：待领唤醒一并作废 */
     }
     int must_switch = (tasks[cur].rsp == 0);   /* 当前任务刚被收尸，必须换人 */
     /* v1.69：当前任务自己挂了阻塞牌（wait4/futex 睡着）——
@@ -406,6 +605,9 @@ static u64 do_sched_tick(int core, u64 rsp) {
             hb_last_beat = g_serial_beat;           /* 自己的输出不算活动 */
         }
     }
+    /* v1.89.29 [sk] 探针入场上量：[stv] 饥饿告警块暂时摘除让出
+     * 0x3D000 硬能力空间（v1.89.21 摘 [it] 先例）。[stv] 与本轮
+     * 栈污染调查正交，账本 last_run/starved_rep 保留可随时回植。 */
     if (!must_switch) {
         /* rsp 指向第 9 个寄存器槽；它下面 8 字节是 call sched_tick 的返回地址，
            正好充当包装器恢复时要跳过的槽位（与 build_frame 的 skip 槽对齐） */
@@ -441,8 +643,15 @@ static u64 do_sched_tick(int core, u64 rsp) {
         tries++;
     /* v1.69：排班跳过阻塞的任务——它们不占时间片，等叫醒 */
     } while ((tasks[cur].rsp == 0 || tasks[cur].core != core || blocked[cur]) && tries <= MAX_TASKS);
+    /* v1.89.28 [sch!]：选人循环收养非法槽位探针——tries 超限退出时
+     * cur 停在最后一个被检查的槽位，可能 rsp=0/跨核/blocked，原逻辑
+     * 照样上任。抓到即嫌疑①实锤。 */
+    if (tasks[cur].rsp == 0 || tasks[cur].core != core || blocked[cur]) {
+        ptag("[sa] i=", cur); ptag(" b=", blocked[cur]); serial_puts("\n");
+    }
     cur_core[core] = cur;
     slice_left[core] = tasks[cur].prio;
+    sched_note_runnable(cur);        /* v1.89.28：上任即销饥饿账 */
     /* v1.18：换人 = 换地址空间（CR3）+ 换 TLS（FS.base）+ 换内核栈
        v1.63：进程档案没变就不折腾——AP 上只有内核任务（proc=0），
        每 tick 都调 proc_switch_context 会跨核踩 BSP 正在用的
