@@ -262,6 +262,17 @@
 #define LNX_FALLOCATE     285    /* fallocate：空间本来就是虚的，装成功 */
 #define LNX_UMASK         95     /* umask(mask)：进程级掩码，真记账 */
 #define LNX_VFORK         58     /* vfork：没有共享地址空间的戏法，按 fork 办 */
+/* ---- v1.89.38：补 *at 路径变体与 waitid（号段按 unistd_64.h 核对）----
+ * VFS 层还不支持目录 fd 相对解析，dirfd 与现有 openat/fstatat 一样忽略；
+ * 路径走绝对/相对现有口径。linkat/symlinkat 底层 MFS 无链接语义，回
+ * -ENOSYS，与旧 symlink(88) 口径一致。 */
+#define LNX_MKDIRAT       258    /* mkdirat(dirfd, path, mode) */
+#define LNX_UNLINKAT      263    /* unlinkat(dirfd, path, flags) */
+#define LNX_RENAMEAT      264    /* renameat(olddirfd, old, newdirfd, new) */
+#define LNX_LINKAT        265    /* linkat(olddirfd, old, newdirfd, new, flags) */
+#define LNX_SYMLINKAT     266    /* symlinkat(target, newdirfd, linkpath) */
+#define LNX_RENAMEAT2     316    /* renameat2(olddirfd, old, newdirfd, new, flags) */
+#define LNX_WAITID        247    /* waitid(idtype, id, infop, options) */
 
 /* ---- v1.67：epoll ----
  * 表 4 个实例 × 每实例 16 项。epfd 从 140 起（140..143），和
@@ -1609,6 +1620,31 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
     case LNX_WAIT4:
         /* wait4(pid, status, options, rusage)：阻塞等子进程 */
         return (u64)proc_do_wait(a1, a2);
+    case LNX_WAITID: {
+        /* waitid(idtype, id, infop, options)：比 wait4 多一层类型封装。
+         * 现有 proc_do_wait 按 pid/-1/0 匹配子进程，这里把 id 传进去；
+         * infop（第 3 参 a3）非空时先把整块 siginfo 清零，再填 si_pid
+         * （+16）、si_status（+24，同 wait4 status 字口径）、si_signo=17
+         * （SIGCHLD）。idtype: P_ALL(0)/P_PID(1)/P_PGID(2)——P_ALL 传
+         * -1 给等待函数，P_PID/P_PGID 按具体 id。无匹配子进程 -ECHILD。 */
+        u64 wpid = (a1 == 1 || a1 == 2) ? a2 : (u64)-1;
+        u64 info = a3;
+        long r;
+        if (info) {
+            u32 st = 0;
+            r = proc_do_wait(wpid, (u64)&st);
+            if (r > 0) {
+                u8 *ib = (u8 *)info;
+                for (int k = 0; k < 128; k++) ib[k] = 0;   /* siginfo 128 字节 */
+                ((u32 *)info)[0] = 17;              /* si_signo = SIGCHLD */
+                ((u32 *)info)[4] = (u32)r;         /* si_pid（+16） */
+                ((u32 *)info)[6] = st;               /* si_status（+24） */
+            }
+        } else {
+            r = proc_do_wait(wpid, 0);
+        }
+        return (u64)r;
+    }
     case LNX_KILL:
         return (u64)proc_do_kill(a1, a2);
     case LNX_TGKILL:
@@ -2105,6 +2141,29 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
         return (u64)vfs_unlink((const char *)a1);
     case LNX_RENAME:
         return (u64)vfs_rename((const char *)a1, (const char *)a2);
+    /* ---- v1.89.38：*at 文件路径变体 ----
+     * dirfd 现有 VFS 不做相对解析，与 openat(257)/newfstatat(262) 同口径
+     * 忽略；flags 里只接删除语义相关的位，其余照老路走。 */
+    case LNX_MKDIRAT:
+        /* mkdirat(dirfd, path, mode)：mode 装没事，同 mkdir(83) */
+        return (u64)vfs_mkdir((const char *)a2);
+    case LNX_UNLINKAT:
+        /* unlinkat(dirfd, path, flags)：AT_REMOVEDIR(0x200) 走 rmdir，
+           其余按 unlink；dirfd/flags 其他位忽略。 */
+        if (a3 & 0x200) return (u64)vfs_rmdir((const char *)a2);
+        return (u64)vfs_unlink((const char *)a2);
+    case LNX_RENAMEAT:
+        /* renameat(olddirfd, oldpath, newdirfd, newpath)：参数依次是
+           dirfd(a1)、oldpath(a2)、dirfd(a3)、newpath(a4)；两个 dirfd 忽略。 */
+        return (u64)vfs_rename((const char *)a2, (const char *)a4);
+    case LNX_RENAMEAT2:
+        /* renameat2(olddirfd, old, newdirfd, new, flags)：flags 第 5 参
+           在 r8；底层 MFS rename 不记替换策略，先按 renameat 老路办。 */
+        return (u64)vfs_rename((const char *)a2, (const char *)a4);
+    case LNX_LINKAT:
+    case LNX_SYMLINKAT:
+        /* MFS 无硬链接/符号链接，同 symlink(88) 回 -ENOSYS。 */
+        return (u64)-38;
     /* ---- v1.67：epoll 三件套 ----
      * 就绪通知：程序把一批 fd 挂到 epoll 实例上，epoll_wait 一次
      * 问「这堆里谁有货」。就绪判断：socket 走 tcp_ready()（收缓冲
