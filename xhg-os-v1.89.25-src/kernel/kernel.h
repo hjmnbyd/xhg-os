@@ -227,7 +227,7 @@ int  disk2_get(const char *name);   /* 第二块盘 → 内存盘，0 成功 */
 #define PROG_SECT  8
 #define PROG_ADDR  0x200000UL      /* 程序链接的固定地址 */
 #define USER_PROG_LBA  460         /* v1.73：ELF 用户程序（ring 3）从 400 挪来——内核镜像长高，
-                                    * 封印 440、账本 450 之后干净（与 build 脚本 dd 同步改） */
+                                    * 封印 449（v1.89.46 从 440 挪来）、账本 450 之后干净（与 build 脚本 dd 同步改） */
 #define USER_PROG_SECT 32          /* 最多 16KB */
 #define USER_STACK_TOP 0x300000UL  /* 用户栈顶（在用户区第二个 2MB 内） */
 #define LINUX_PROG_LBA 500         /* v1.12：Linux 静态 ELF 在 500 号扇区 */
@@ -349,6 +349,7 @@ u64  linux_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame);  /* Linu
 void linuxabi_set_brk(u64 start);      /* v1.13：设程序堆起点 */
 void linuxabi_reset_mmap(void);        /* v1.17：mmap 区归零 */
 int  futex_wake_addr(u64 uaddr, int n);/* v1.69：唤醒在 uaddr 上排队的至多 n 个等待者 */
+void futex_q_purge_slot(int slot);     /* v1.89.46：收尸时按槽号销掉陈旧 futex 挂号 */
 extern u64 linux_interp_base;          /* v1.20：ld.so 装载基址（静态程序为 0） */
 extern u64 linux_prog_entry;           /* v1.20：主程序入口（auxv AT_ENTRY 用） */
 /* v1.89.21 探针：DT_RELR/RELA d_ptr 双重基址加算案——自举重跑轨迹采样。

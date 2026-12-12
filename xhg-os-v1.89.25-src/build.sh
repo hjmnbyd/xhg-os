@@ -64,9 +64,9 @@ KEND=$(( KBASE + KBYTES ))
 # v1.81：内核长到 209656B（PIE 装载 + ffstore 兜底 + ata3 多扇区），
 # 软上限提到 0x3D000（boot.asm v1.73 起装载能力即 0x3D000，页表区
 # 挪到 0x3D000 之后）；尾 LBA 419 < 封印 440，账本 450、app3 460 无虞。
-if [ "$KEND" -gt $(( 0x3D000 )) ]; then
-    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载硬能力（0x3D000，"
-    echo "      页表区在其后；封印在 LBA 440）。给 boot.asm 补装载段或瘦身！"
+if [ "$KEND" -gt $(( 0x40000 )) ]; then
+    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载硬能力（0x40000，"
+    echo "      页表区 v1.89.46 起在 0x50000；封印在 LBA 449）。给 boot.asm 补装载段或瘦身！"
     exit 1
 fi
 if [ "$BEND" -gt $(( 0x4500000 )) ]; then
@@ -293,8 +293,8 @@ if [ -f tools/xhgseal.c ]; then
     # v1.67：VMA/LMA 分离后，文件偏移 = RO_END(VMA) - KLINK(VMA)
     RO_OFF=$(( RO_END - KLINK ))
     tools/xhgseal kernel/kernel.bin "$RO_OFF" boot/xhgseal.bin
-    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=440 conv=notrunc status=none
-    echo "    XHG seal: ro_end_off=$RO_OFF → 扇区 440"
+    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=449 conv=notrunc status=none
+    echo "    XHG seal: ro_end_off=$RO_OFF → 扇区 449（v1.89.46 从 440 挪来）"
 fi
 
 # v1.67：pthread 验收 → 82000 号扇区，linuxpt 命令加载

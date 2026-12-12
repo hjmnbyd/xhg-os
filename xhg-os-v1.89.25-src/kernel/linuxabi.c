@@ -842,6 +842,16 @@ static void futex_q_del(int slot) {
         if (futex_q[i].used && futex_q[i].slot == slot) futex_q[i].used = 0;
 }
 
+/* v1.89.46：收尸清账——被收尸任务的挂号没人销（futex_q_del 只在
+ * 等待循环自己走出时执行；被 kill_by_proc 收走的任务睡在 futex
+ * 上再也回不来），陈旧条目会吃掉同地址 WAKE 的名额（n=1 时真
+ * 等待者被挤掉=停滞族）、槽位复用后还错醒新任务。调度器收尸
+ * 时按槽号统一销账。 */
+void futex_q_purge_slot(int slot) {
+    for (int i = 0; i < FUTEX_Q_N; i++)
+        if (futex_q[i].used && futex_q[i].slot == slot) futex_q[i].used = 0;
+}
+
 /* v1.69：唤醒在 uaddr 上排队的至多 n 个等待者（线程退场清
  * tid 指针后调，futex WAKE 系统调用也调）。返回唤醒个数。 */
 int futex_wake_addr(u64 uaddr, int n) {

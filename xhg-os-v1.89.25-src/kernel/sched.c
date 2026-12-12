@@ -72,6 +72,10 @@ static int cur_core[2] = {0, 1};
 static int slice_left[2] = {1, 1};
 static int ap_entered = 0;      /* v1.63：AP 是否已跳进自己的第一个任务 */
 static int dead[MAX_TASKS];     /* v1.18：任务跑完了，等下个 tick 收尸 */
+/* v1.89.46：槽代际账本——每槽每收尸一次 +1，新任务上任再 +1。
+ * [dm]/[dt] 带上 g=：同槽同代际两次 [dm] = 死任务复活（实锤）；
+ * 代际不同 = 槽位复用（正常）。r121635 判读⑥c 的对账钥匙。 */
+static u8 slot_gen[MAX_TASKS];
 
 /* ---- v1.69：阻塞/唤醒状态机 ----
  * blocked[i]=1 的任务调度器不排班（跳过不烧时间片），等条件
@@ -136,6 +140,7 @@ void tasks_init(void) {
         tasks[i].proc = 0;        /* v1.18：内核任务没有进程档案 */
         tasks[i].core = 0;        /* v1.63：默认归 BSP */
         dead[i] = 0;
+        slot_gen[i] = 0;          /* v1.89.46：代际账本开机清零 */
         blocked[i] = 0;           /* v1.69：状态机账本清零 */
         wchan[i] = 0;
         pending_wake[i] = 0;      /* v1.89.26：唤醒待领账本一并清零 */
@@ -163,6 +168,7 @@ int sched_spawn(void (*fn)(void)) {
     u64 *top = st + SPAWN_STACK_U64;
     /* 运行栈留一半，现场画在栈顶 */
     tasks[slot].rsp = (u64)build_frame(top, fn, (u64)(st + SPAWN_STACK_U64 / 2));
+    slot_gen[slot]++;               /* v1.89.46：新任务上任，代际+1 */
     tasks[slot].name = "user";
     tasks[slot].prio = 1;
     tasks[slot].core = 0;         /* v1.63：用户任务归 BSP（ring3/KPTI 只在 BSP 玩） */
@@ -199,6 +205,7 @@ int sched_add_task(void *proc, u64 runtime_rsp, void (*rip)(void), const char *n
     for (int i = 0; i < 15; i++) *--sp = 0;
     *--sp = 0;                    /* 跳过槽位 */
     tasks[slot].rsp = (u64)sp;
+    slot_gen[slot]++;               /* v1.89.46：新任务上任，代际+1 */
     tasks[slot].name = name;
     tasks[slot].prio = 1;
     tasks[slot].core = 0;         /* v1.63：进程任务归 BSP */
@@ -218,6 +225,7 @@ void sched_mark_dead(void) {
     int i = cur_core[smp_cur_core()];
     serial_puts("[dm] self i="); serial_putint(i);
     serial_puts(" c="); serial_putint(smp_cur_core());
+    serial_puts(" g="); serial_putint(slot_gen[i]);   /* v1.89.46：代际对账 */
     serial_puts("\n");
     dead[i] = 1;
 }
@@ -269,6 +277,13 @@ void sched_block(const char *chan) {
 
 void sched_wake_slot(int slot) {
     if (slot < 0 || slot >= MAX_TASKS || !tasks[slot].rsp) return;
+    /* v1.89.46 死槽防线：已标死的任务不再领唤醒——唤醒只会清掉
+     * blocked、账面装成可跑，它下个 tick 必被收尸，[wake] 纯属
+     * 假账。留 [dwk] 痕对账（r121635 判读⑥b：死槽不得运行）。 */
+    if (dead[slot]) {
+        serial_puts("[dwk] i="); serial_putint(slot); serial_puts("\n");
+        return;
+    }
     if (!blocked[slot]) {
         /* v1.89.26：没睡也不丢——记到待领账上，目标下次
          * sched_block 时销账不睡。原来这里直接 return，等于把
@@ -537,6 +552,7 @@ static u64 do_sched_tick(int core, u64 rsp) {
                     serial_puts(" c0="); serial_putint(cur_core[0]);
                     serial_puts(" c1="); serial_putint(cur_core[1]);
                     serial_puts(" blk="); serial_putint(blocked[i]);
+                    serial_puts(" g="); serial_putint(slot_gen[i]);   /* v1.89.46：代际对账 */
                     serial_puts(" n="); serial_puts(tasks[i].name ? tasks[i].name : "?");
                     serial_puts("\n");
                 }
@@ -569,6 +585,8 @@ static u64 do_sched_tick(int core, u64 rsp) {
         shstk_reset(i);           /* v1.64：收尸时把影子栈账本一并清了 */
         blocked[i] = 0; wchan[i] = 0;   /* v1.69：状态账本一并清 */
         pending_wake[i] = 0;            /* v1.89.26：待领唤醒一并作废 */
+        futex_q_purge_slot(i);          /* v1.89.46：陈旧 futex 挂号一并销账（防吃 WAKE 名额/错醒复用槽） */
+        slot_gen[i]++;                  /* v1.89.46：槽代际+1——[dm]/[dt] 凭它区分复用与复活 */
     }
     int must_switch = (tasks[cur].rsp == 0);   /* 当前任务刚被收尸，必须换人 */
     /* v1.69：当前任务自己挂了阻塞牌（wait4/futex 睡着）——
@@ -641,13 +659,15 @@ static u64 do_sched_tick(int core, u64 rsp) {
     do {
         cur = (cur + 1) % MAX_TASKS;
         tries++;
-    /* v1.69：排班跳过阻塞的任务——它们不占时间片，等叫醒 */
-    } while ((tasks[cur].rsp == 0 || tasks[cur].core != core || blocked[cur]) && tries <= MAX_TASKS);
+    /* v1.69：排班跳过阻塞的任务——它们不占时间片，等叫醒
+       v1.89.46：dead 槽一并跳过（同核时序下收尸先于选人本已
+       清账，此查纯防跨核写 dead 的窗口——死槽不得运行）。 */
+    } while ((tasks[cur].rsp == 0 || tasks[cur].core != core || blocked[cur] || dead[cur]) && tries <= MAX_TASKS);
     /* v1.89.28 [sch!]：选人循环收养非法槽位探针——tries 超限退出时
      * cur 停在最后一个被检查的槽位，可能 rsp=0/跨核/blocked，原逻辑
      * 照样上任。抓到即嫌疑①实锤。 */
-    if (tasks[cur].rsp == 0 || tasks[cur].core != core || blocked[cur]) {
-        ptag("[sa] i=", cur); ptag(" b=", blocked[cur]); serial_puts("\n");
+    if (tasks[cur].rsp == 0 || tasks[cur].core != core || blocked[cur] || dead[cur]) {
+        ptag("[sa] i=", cur); ptag(" b=", blocked[cur]); ptag(" d=", dead[cur]); serial_puts("\n");
     }
     cur_core[core] = cur;
     slice_left[core] = tasks[cur].prio;
