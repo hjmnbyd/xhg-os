@@ -72,6 +72,18 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
     case XHG_SYS_TICKS:
         return xhg_ticks;
 
+    case XHG_SYS_OPEN:
+        return (u64)vfs_open((const char *)a1, (u32)a2);
+
+    case XHG_SYS_READ:
+        return (u64)vfs_read((i32)a1, (void *)a2, a3);
+
+    case XHG_SYS_CLOSE:
+        return (u64)vfs_close((i32)a1);
+
+    case XHG_SYS_GETPID:
+        return (u64)task_current_pid();
+
     default:
         return (u64)XHG_ENOSYS;
     }

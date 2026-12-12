@@ -1,4 +1,4 @@
-/* XHG Turbo X — kernel main entry for the V0.3 native skeleton. */
+/* XHG Turbo X — kernel main entry. */
 #include "xhg.h"
 
 volatile u64 xhg_ticks = 0;
@@ -10,13 +10,20 @@ static void print_boot_info(void)
     console_puts("\n");
     console_puts("Native 64-bit long-mode kernel skeleton\n");
     console_puts("ABI: XHG64 native system calls; Linux compatibility layer disabled\n");
-    console_puts("Services: exit, write, version, yield, ticks\n");
+    console_puts("Modules: GDT/IDT, heap, page-table skeleton, tasks, MFS/VFS, ELF check, shell\n");
 }
 
 void kmain(void)
 {
+    gdt_init();
+    idt_init();
+    mm_init();
+    vm_init();
+    tasks_init();
+
     console_init();
     print_boot_info();
+    shell_run_line("help");
 
     for (;;)
         asm volatile("hlt");

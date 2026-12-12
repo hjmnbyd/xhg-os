@@ -1,5 +1,5 @@
 /* XHG Turbo X — native 64-bit kernel public definitions.
- * This tree intentionally does not provide a Linux system-call ABI layer.
+ * No Linux ABI compatibility layer is provided.
  */
 #pragma once
 
@@ -13,10 +13,10 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 3
-#define XHG_VERSION_STRING "XHG Turbo X V0.3"
+#define XHG_VERSION_MINOR 4
+#define XHG_VERSION_STRING "XHG Turbo X V0.4"
 
-/* Native XHG64 kernel result codes. Negative values are errors. */
+/* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
     XHG_OK     = 0,
     XHG_EINVAL = -1,
@@ -26,19 +26,92 @@ typedef enum {
     XHG_ERANGE = -5
 } xhg_err_t;
 
-/* Native XHG64 system-call identifiers. These are not Linux call numbers. */
+/* Native XHG64 call numbers. These are not Linux call numbers. */
 #define XHG_SYS_EXIT    1
 #define XHG_SYS_WRITE   2
 #define XHG_SYS_VERSION 3
 #define XHG_SYS_YIELD   4
 #define XHG_SYS_TICKS   5
-#define XHG_SYS_NR_MAX  XHG_SYS_TICKS
+#define XHG_SYS_OPEN    6
+#define XHG_SYS_READ    7
+#define XHG_SYS_CLOSE   8
+#define XHG_SYS_GETPID  9
+#define XHG_SYS_NR_MAX  XHG_SYS_GETPID
+
+#define XHG_HEAP_SIZE   (64 * 1024)
+#define XHG_MAX_TASKS   8
+#define XHG_MAX_FILES   16
+#define XHG_FILE_DATA   4096
 
 /* console.c */
 void console_init(void);
 void console_putc(char c);
 void console_puts(const char *s);
 u64  console_write(const char *s, u64 len);
+
+/* string.c */
+u64  xhg_strlen(const char *s);
+i32  xhg_strcmp(const char *a, const char *b);
+char *xhg_strncpy(char *dst, const char *src, u64 cap);
+void *xhg_memcpy(void *dst, const void *src, u64 len);
+
+/* cpu/gdt.c */
+void gdt_init(void);
+
+/* cpu/idt.c and isr.S */
+struct xhg_frame {
+    u64 r15, r14, r13, r12, r11, r10, r9, r8;
+    u64 rbp, rsi, rdi, rdx, rcx, rbx, rax;
+    u64 vector, error;
+    u64 rip, rflags, cs, ss;
+};
+void idt_init(void);
+void idt_set_gate(u32 vector, void *handler, u8 dpl);
+void xhg_exception_handler(struct xhg_frame *frame);
+
+/* mm.c */
+void mm_init(void);
+void *kmalloc(u64 size);
+void kfree(void *p);
+u64  kmalloc_used(void);
+
+/* vm.c */
+void vm_init(void);
+i32  vm_map_region(u64 virt, u64 phys, u64 pages, u32 flags);
+
+/* proc.c */
+enum xhg_task_state {
+    XHG_TASK_IDLE = 0,
+    XHG_TASK_READY,
+    XHG_TASK_RUNNING,
+    XHG_TASK_BLOCKED,
+    XHG_TASK_EXITED
+};
+
+struct xhg_task {
+    u32  pid;
+    char name[16];
+    u64  rsp;
+    u64  entry;
+    i32  state;
+};
+
+void tasks_init(void);
+i32  task_current_pid(void);
+u32  task_yield(void);
+
+/* mfs.c / vfs.c */
+i32  vfs_open(const char *path, u32 flags);
+i32  vfs_read(i32 fd, void *buf, u64 len);
+i32  vfs_write(i32 fd, const void *buf, u64 len);
+i32  vfs_close(i32 fd);
+void vfs_list(void);
+
+/* elf.c */
+u64  elf_load(const void *image, u64 size);
+
+/* shell.c */
+void shell_run_line(const char *line);
 
 /* syscall.c */
 u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

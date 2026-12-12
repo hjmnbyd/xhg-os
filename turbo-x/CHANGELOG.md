@@ -1,5 +1,53 @@
 # XHG Turbo X 更新记录
 
+## V0.4 — 2026-12-12
+
+### CPU 与中断框架
+
+- 新增 `gdt.c`：GDT 表项、TSS 内核栈字段和 GDT 加载骨架。
+- 新增 `idt.c`：256 项 IDT 表、门填充函数和异常报告路径。
+- 新增 `isr.S`：汇编保存完整 64 位通用寄存器，再进入 C 异常处理函数。
+- 异常帧结构覆盖 `RAX–R15`、`RBP/RSI/RDI/RDX/RCX/RBX`、向量号、错误码、`RIP/RFLAGS/CS/SS`。
+
+### 内存骨架
+
+- 新增 `mm.c`：静态 64 KiB bump 内核堆，提供 `kmalloc`、`kfree` 和已用量接口。
+- 新增 `vm.c`：PML4、PDPT、PD、PT 四级页表数组骨架；映射接口先返回 `XHG_ENOSYS`，等待真实分页激活。
+
+### 进程与调度骨架
+
+- 新增 `proc.c`：固定进程表、进程状态、PID、任务名、栈指针和入口字段。
+- 提供 `tasks_init`、当前 PID 查询和协作式 `task_yield`；完整上下文切换与等待/唤醒留待后续。
+
+### 文件系统骨架
+
+- 新增 `mfs.c`：内存文件数组、文件创建、字节写入、读取和列表输出。
+- 新增 `vfs.c`：文件描述符包装（MFS 索引 + 1），提供 `open/read/write/close/list` 接口。
+
+### ELF 与 Shell
+
+- 新增 `elf.c`：校验 ELF magic、`ELFCLASS64` 和 `EM_X86_64`，读取 ELF64 入口地址；段映射尚未实现。
+- 新增 `shell.c`：支持 `help`、`version`、`ls`、`exit` 最小命令。
+- 新增 `string.c`：freestanding 字符串长度、比较、拷贝和内存复制辅助。
+
+### 原生 ABI 扩展
+
+- 系统调用分发新增 `open`、`read`、`close`、`getpid`。
+- 保留 `exit`、`write`、`version`、`yield`、`ticks`。
+- 未识别调用继续返回 `XHG_ENOSYS`。
+
+### 构建与校验
+
+- `build.sh` 汇编入口和异常帧、编译全部 C 源码、链接 ELF64 x86-64 内核并检查 BSS 红线。
+- 本轮静态编译链接无警告；`build/` 产物不纳入 Git。
+
+### 尚未完成
+
+- 页表激活、内核/用户地址隔离和 W^X 权限落地。
+- 真实进程上下文切换、阻塞等待与唤醒。
+- ELF64 段装载、用户栈和 ring-3 跳转。
+- 独立磁盘镜像组装与 QEMU TCG 启动日志、心跳和崩溃关键词回归。
+
 ## V0.3 — 2026-12-12
 
 ### 新增内核骨架

@@ -9,20 +9,30 @@ CFLAGS="-m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin 
 mkdir -p build
 rm -f build/*.o build/*.elf build/*.bin
 
-echo "[1/4] Assembling 64-bit entry..."
+echo "[1/5] Assembling 64-bit entry..."
 "$CC" $CFLAGS -c kernel/entry.S -o build/entry.o
 
-echo "[2/4] Compiling kernel C sources..."
+echo "[2/5] Assembling interrupt frame stub..."
+"$CC" $CFLAGS -c kernel/isr.S -o build/isr.o
+
+echo "[3/5] Compiling kernel C sources..."
 for f in kernel/*.c; do
     base=$(basename "$f" .c)
     "$CC" $CFLAGS -c "$f" -o "build/$base.o"
 done
 
-echo "[3/4] Linking kernel..."
-ld -T kernel/link.ld --gc-sections --undefined=xhg_syscall -o build/kernel.elf build/*.o
+echo "[4/5] Linking kernel..."
+ld -T kernel/link.ld --gc-sections \
+   --undefined=xhg_syscall \
+   --undefined=elf_load \
+   --undefined=xhg_isr_common \
+   --undefined=kmalloc \
+   --undefined=vm_map_region \
+   --undefined=task_yield \
+   -o build/kernel.elf build/*.o
 objcopy -O binary build/kernel.elf build/kernel.bin
 
-echo "[4/4] Checking image and BSS..."
+echo "[5/5] Checking image and BSS..."
 KBYTES=$(wc -c < build/kernel.bin)
 BEND=$(nm build/kernel.elf | awk '$3=="__bss_end" {print $1}')
 if [ -z "$BEND" ]; then
