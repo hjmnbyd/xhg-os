@@ -274,6 +274,21 @@
 #define LNX_RENAMEAT2     316    /* renameat2(olddirfd, old, newdirfd, new, flags) */
 #define LNX_WAITID        247    /* waitid(idtype, id, infop, options) */
 
+/* ---- v1.89.39：零散兼容层调用（号段按 unistd_64.h 核对）----
+ * link/mknod 系列在 MFS 无硬链接与设备节点语义，回 -ENOSYS；刷盘、
+ * 预读/建议类和内存屏障在现有内存盘与教学调度口径下无副作用，按
+ * fsync/madvise 桩口径回 0；execveat 复用 execve 的捕获与执行路径。 */
+#define LNX_LINK          86     /* link(oldpath, newpath) */
+#define LNX_MKNOD         133    /* mknod(path, mode, dev) */
+#define LNX_MKNODAT       259    /* mknodat(dirfd, path, mode, dev) */
+#define LNX_SYNC          162    /* sync()：刷新脏缓存 */
+#define LNX_READAHEAD     187    /* readahead(fd, off, count) */
+#define LNX_FADVISE64     221    /* fadvise64(fd, off, len, advice) */
+#define LNX_SYNC_FILE_RANGE 277  /* sync_file_range(fd, off, len, flags) */
+#define LNX_SYNCFS        306    /* syncfs(fd) */
+#define LNX_EXECVEAT      322    /* execveat(dirfd, path, argv, envp, flags) */
+#define LNX_MEMBARRIER    324    /* membarrier(cmd, flags, cpu) */
+
 /* ---- v1.67：epoll ----
  * 表 4 个实例 × 每实例 16 项。epfd 从 140 起（140..143），和
  * socket（100-103）、普通 fd 互不干扰。用户态 struct epoll_event
@@ -1656,6 +1671,11 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
            proc_do_exec 会清零整个用户区，晚了就全是零页 */
         linux_exec_capture((const char **)a2, (const char **)a3);
         return (u64)proc_do_exec(a1, frame);
+    case LNX_EXECVEAT:
+        /* execveat(dirfd, path, argv, envp, flags)：dirfd 与 flags 忽略；
+           参数槽是 path=a2、argv=a3、envp=a4，其余照 execve 老路走。 */
+        linux_exec_capture((const char **)a3, (const char **)a4);
+        return (u64)proc_do_exec(a2, frame);
     /* ---- v1.19：文件描述符（open/read/write/lseek/fstat）----
      * glibc 的 fopen/fclose/fgets/fprintf 底下就是这几个调用。 */
     case LNX_OPEN:
@@ -2362,8 +2382,11 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
         for (int i = 0; i < n; i++) rb[i] = tmp[i];
         return (u64)n;
     }
+    case LNX_LINK:
+    case LNX_MKNOD:
+    case LNX_MKNODAT:
     case LNX_SYMLINK:
-        /* symlink(target, linkpath)：MFS 没有符号链接，明说 ENOSYS */
+        /* MFS 无硬链接、设备节点和符号链接，明说 ENOSYS */
         return (u64)-38;
     case LNX_CHMOD:
     case LNX_FCHMODAT: {
@@ -2478,6 +2501,12 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
     case LNX_RT_SIGQUEUEINFO:
     case LNX_RT_TGSIGQUEUEINFO:
     case LNX_CLOSE_RANGE:
+    case LNX_SYNC:
+    case LNX_SYNCFS:
+    case LNX_READAHEAD:
+    case LNX_FADVISE64:
+    case LNX_SYNC_FILE_RANGE:
+    case LNX_MEMBARRIER:
     case LNX_PERSONALITY:
         return 0;                            /* 单用户/内存盘：装成功 */
     case LNX_CHOWN:
