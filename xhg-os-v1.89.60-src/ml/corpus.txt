@@ -1,0 +1,1242 @@
+问：删掉a.txt
+答：del a.txt
+问：看看a.txt的内容
+答：read a.txt
+问：打印XHG大法好
+答：echo XHG大法好
+问：打开a.txt
+答：read a.txt
+问：看看版本信息
+答：pwinfo
+问：打开note.txt
+答：read note.txt
+问：登录核心服务
+答：su 1000
+问：用中文
+答：lang cn
+问：不要game.sav了
+答：del game.sav
+问：切到中文
+答：lang cn
+问：要个新地址
+答：dhcp
+问：问一下AI你是谁
+答：ai hello
+问：访问xhg.os
+答：web xhg.os
+问：连10.0.2.15试试
+答：ping 10.0.2.15
+问：切到管理员
+答：su
+问：读一下game.sav
+答：read game.sav
+问：第二块盘有什么
+答：mls
+问：说今天真开心
+答：echo 今天真开心
+问：看看动画
+答：art
+问：网页example.com
+答：web example.com
+问：浏览example.com
+答：web example.com
+问：帮助
+答：help
+问：用英文
+答：lang en
+问：说测试一下
+答：echo 测试一下
+问：浏览xhg.os
+答：web xhg.os
+问：测试10.0.2.15通不通
+答：ping 10.0.2.15
+问：上xhg.os看看
+答：web xhg.os
+问：要核心服务权限
+答：su 1000
+问：问AI今天天气
+答：ai 今天天气怎么样
+问：打开example.com
+答：web example.com
+问：看看xhg.txt的内容
+答：read xhg.txt
+问：把note.txt删了
+答：del note.txt
+问：ls一下
+答：ls
+问：现在跑着什么任务
+答：tasks
+问：写个文件叫game.sav内容是呀学试你试你习试世
+答：write game.sav 呀学试你试你习试世
+问：pwinfo一下
+答：pwinfo
+问：变成root
+答：su
+问：打开拼音输入
+答：py
+问：运行多久了
+答：uptime
+问：当网站
+答：serve
+问：把测试油油加世油测密世学写进todo.txt
+答：write todo.txt 测试油油加世油测密世学
+问：env一下
+答：env
+问：切到系统服务身份
+答：su 1000
+问：分配个ip
+答：dhcp
+问：recv
+答：recv
+问：不要a.txt了
+答：del a.txt
+问：上news.cn看看
+答：web news.cn
+问：art一下
+答：art
+问：要调试权限
+答：su 2000
+问：说你好呀
+答：echo 你好呀
+问：删掉readme.md
+答：del readme.md
+问：显示game.sav
+答：read game.sav
+问：看看收件箱
+答：recv
+问：写个文件叫readme.md内容是密呀习密密码密
+答：write readme.md 密呀习密密码密
+问：ticks
+答：ticks
+问：放个动画
+答：art
+问：测试10.0.2.2通不通
+答：ping 10.0.2.2
+问：教我怎么用
+答：help
+问：删除todo.txt
+答：del todo.txt
+问：让AI说说天气
+答：ai 今天天气怎么样
+问：a.txt里写了啥
+答：read a.txt
+问：来个动画
+答：art
+问：看看note.txt的内容
+答：read note.txt
+问：列出文件
+答：ls
+问：看看网络
+答：net
+问：打开readme.md
+答：read readme.md
+问：升到uid 1000
+答：su 1000
+问：新建a.txt写上你世密密密
+答：write a.txt 你世密密密
+问：当前用户是谁
+答：whoami
+问：把密呀习密密码密写进readme.md
+答：write readme.md 密呀习密密码密
+问：网页baidu.com
+答：web baidu.com
+问：网络怎么样了
+答：net
+问：uptime
+答：uptime
+问：删掉todo.txt
+答：del todo.txt
+问：readme.md里写了啥
+答：read readme.md
+问：显示a.txt
+答：read a.txt
+问：mem一下
+答：mem
+问：读一下todo.txt
+答：read todo.txt
+问：有什么命令
+答：help
+问：打开todo.txt
+答：read todo.txt
+问：自动获取网络
+答：dhcp
+问：打开桌面
+答：desktop
+问：不要readme.md了
+答：del readme.md
+问：屏幕太乱了
+答：clear
+问：访问example.com
+答：web example.com
+问：输出今天真开心
+答：echo 今天真开心
+问：打印今天真开心
+答：echo 今天真开心
+问：有信吗
+答：recv
+问：写个文件叫a.txt内容是你世密密密
+答：write a.txt 你世密密密
+问：删除game.sav
+答：del game.sav
+问：把xhg.txt删了
+答：del xhg.txt
+问：读一下note.txt
+答：read note.txt
+问：看看todo.txt的内容
+答：read todo.txt
+问：看看磁盘文件
+答：mls
+问：测试192.168.1.1通不通
+答：ping 192.168.1.1
+问：数数心跳
+答：ticks
+问：看看环境变量
+答：env
+问：打开xhg.txt
+答：read xhg.txt
+问：退出登录
+答：exit
+问：切到调试身份
+答：su 2000
+问：写个文件叫note.txt内容是学码世好
+答：write note.txt 学码世好
+问：命令大全
+答：help
+问：su 2000
+答：su 2000
+问：喊一句今天真开心
+答：echo 今天真开心
+问：内存够用吗
+答：mem
+问：这里都有啥文件
+答：ls
+问：访问news.cn
+答：web news.cn
+问：看看文件
+答：ls
+问：新建game.sav写上呀学试你试你习试世
+答：write game.sav 呀学试你试你习试世
+问：读一下a.txt
+答：read a.txt
+问：喊一句测试一下
+答：echo 测试一下
+问：删掉xhg.txt
+答：del xhg.txt
+问：不玩了退出
+答：exit
+问：看看game.sav的内容
+答：read game.sav
+问：读一下readme.md
+答：read readme.md
+问：看看内存
+答：mem
+问：清屏
+答：clear
+问：不要todo.txt了
+答：del todo.txt
+问：擦一下屏幕
+答：clear
+问：su 1000
+答：su 1000
+问：心跳多少了
+答：ticks
+问：我是谁
+答：whoami
+问：输出测试一下
+答：echo 测试一下
+问：显示xhg.txt
+答：read xhg.txt
+问：打开game.sav
+答：read game.sav
+问：访问baidu.com
+答：web baidu.com
+问：打开baidu.com
+答：web baidu.com
+问：网络状态
+答：net
+问：收一下消息
+答：recv
+问：pwinfo
+答：pwinfo
+问：说英文
+答：lang en
+问：有哪些环境变量
+答：env
+问：连10.0.2.2试试
+答：ping 10.0.2.2
+问：删除note.txt
+答：del note.txt
+问：不要xhg.txt了
+答：del xhg.txt
+问：输出你好呀
+答：echo 你好呀
+问：把game.sav删了
+答：del game.sav
+问：新建todo.txt写上测试油油加世油测密世学
+答：write todo.txt 测试油油加世油测密世学
+问：net一下
+答：net
+问：打开news.cn
+答：web news.cn
+问：我要打中文
+答：py
+问：开网站服务
+答：serve
+问：tasks一下
+答：tasks
+问：打开xhg.os
+答：web xhg.os
+问：喊一句XHG大法好
+答：echo XHG大法好
+问：ai 你好
+答：ai hello
+问：心跳数是多少
+答：ticks
+问：把你世密密密写进a.txt
+答：write a.txt 你世密密密
+问：desktop
+答：desktop
+问：切到英文
+答：lang en
+问：ping一下10.0.2.2
+答：ping 10.0.2.2
+问：浏览baidu.com
+答：web baidu.com
+问：把网页服务开起来
+答：serve
+问：网页xhg.os
+答：web xhg.os
+问：上baidu.com看看
+答：web baidu.com
+问：内存情况
+答：mem
+问：显示readme.md
+答：read readme.md
+问：怎么用
+答：help
+问：说中文
+答：lang cn
+问：打印测试一下
+答：echo 测试一下
+问：看看桌面
+答：desktop
+问：删掉game.sav
+答：del game.sav
+问：要最高权限
+答：su
+问：浏览news.cn
+答：web news.cn
+问：打印你好呀
+答：echo 你好呀
+问：whoami
+答：whoami
+问：写个文件叫todo.txt内容是测试油油加世油测密世学
+答：write todo.txt 测试油油加世油测密世学
+问：新建xhg.txt写上学试学世加测你
+答：write xhg.txt 学试学世加测你
+问：删除a.txt
+答：del a.txt
+问：显示note.txt
+答：read note.txt
+问：开拼音
+答：py
+问：内存还剩多少
+答：mem
+问：删除xhg.txt
+答：del xhg.txt
+问：把a.txt删了
+答：del a.txt
+问：把学码世好写进note.txt
+答：write note.txt 学码世好
+问：拼音输入法
+答：py
+问：看看有什么文件
+答：ls
+问：上example.com看看
+答：web example.com
+问：开机多长时间
+答：uptime
+问：问问AI你好
+答：ai hello
+问：删掉note.txt
+答：del note.txt
+问：xhg.txt里写了啥
+答：read xhg.txt
+问：列一下目录
+答：ls
+问：删除readme.md
+答：del readme.md
+问：开机多久了
+答：uptime
+问：看看帮助
+答：help
+问：写个文件叫xhg.txt内容是学试学世加测你
+答：write xhg.txt 学试学世加测你
+问：把todo.txt删了
+答：del todo.txt
+问：让AI自我介绍
+答：ai hello
+问：喊一句你好呀
+答：echo 你好呀
+问：mls
+答：mls
+问：ping一下10.0.2.15
+答：ping 10.0.2.15
+问：退回去
+答：exit
+问：我现在是什么身份
+答：whoami
+问：serve一下
+答：serve
+问：新建note.txt写上学码世好
+答：write note.txt 学码世好
+问：系统跑了多久
+答：uptime
+问：连192.168.1.1试试
+答：ping 192.168.1.1
+问：exit
+答：exit
+问：ping一下192.168.1.1
+答：ping 192.168.1.1
+问：看看任务
+答：tasks
+问：换成英文
+答：lang en
+问：不要note.txt了
+答：del note.txt
+问：升到uid 2000
+答：su 2000
+问：任务列表
+答：tasks
+问：清空屏幕
+答：clear
+问：note.txt里写了啥
+答：read note.txt
+问：删掉a.txt
+答：del a.txt
+问：看看a.txt的内容
+答：read a.txt
+问：打印XHG大法好
+答：echo XHG大法好
+问：打开a.txt
+答：read a.txt
+问：看看版本信息
+答：pwinfo
+问：打开note.txt
+答：read note.txt
+问：登录核心服务
+答：su 1000
+问：用中文
+答：lang cn
+问：不要game.sav了
+答：del game.sav
+问：切到中文
+答：lang cn
+问：要个新地址
+答：dhcp
+问：问一下AI你是谁
+答：ai hello
+问：访问xhg.os
+答：web xhg.os
+问：连10.0.2.15试试
+答：ping 10.0.2.15
+问：切到管理员
+答：su
+问：读一下game.sav
+答：read game.sav
+问：第二块盘有什么
+答：mls
+问：说今天真开心
+答：echo 今天真开心
+问：看看动画
+答：art
+问：网页example.com
+答：web example.com
+问：浏览example.com
+答：web example.com
+问：帮助
+答：help
+问：用英文
+答：lang en
+问：说测试一下
+答：echo 测试一下
+问：浏览xhg.os
+答：web xhg.os
+问：测试10.0.2.15通不通
+答：ping 10.0.2.15
+问：上xhg.os看看
+答：web xhg.os
+问：要核心服务权限
+答：su 1000
+问：问AI今天天气
+答：ai 今天天气怎么样
+问：打开example.com
+答：web example.com
+问：看看xhg.txt的内容
+答：read xhg.txt
+问：把note.txt删了
+答：del note.txt
+问：ls一下
+答：ls
+问：现在跑着什么任务
+答：tasks
+问：写个文件叫game.sav内容是呀学试你试你习试世
+答：write game.sav 呀学试你试你习试世
+问：pwinfo一下
+答：pwinfo
+问：变成root
+答：su
+问：打开拼音输入
+答：py
+问：运行多久了
+答：uptime
+问：当网站
+答：serve
+问：把测试油油加世油测密世学写进todo.txt
+答：write todo.txt 测试油油加世油测密世学
+问：env一下
+答：env
+问：切到系统服务身份
+答：su 1000
+问：分配个ip
+答：dhcp
+问：recv
+答：recv
+问：不要a.txt了
+答：del a.txt
+问：上news.cn看看
+答：web news.cn
+问：art一下
+答：art
+问：要调试权限
+答：su 2000
+问：说你好呀
+答：echo 你好呀
+问：删掉readme.md
+答：del readme.md
+问：显示game.sav
+答：read game.sav
+问：看看收件箱
+答：recv
+问：写个文件叫readme.md内容是密呀习密密码密
+答：write readme.md 密呀习密密码密
+问：ticks
+答：ticks
+问：放个动画
+答：art
+问：测试10.0.2.2通不通
+答：ping 10.0.2.2
+问：教我怎么用
+答：help
+问：删除todo.txt
+答：del todo.txt
+问：让AI说说天气
+答：ai 今天天气怎么样
+问：a.txt里写了啥
+答：read a.txt
+问：来个动画
+答：art
+问：看看note.txt的内容
+答：read note.txt
+问：列出文件
+答：ls
+问：看看网络
+答：net
+问：打开readme.md
+答：read readme.md
+问：升到uid 1000
+答：su 1000
+问：新建a.txt写上你世密密密
+答：write a.txt 你世密密密
+问：当前用户是谁
+答：whoami
+问：把密呀习密密码密写进readme.md
+答：write readme.md 密呀习密密码密
+问：网页baidu.com
+答：web baidu.com
+问：网络怎么样了
+答：net
+问：uptime
+答：uptime
+问：删掉todo.txt
+答：del todo.txt
+问：readme.md里写了啥
+答：read readme.md
+问：显示a.txt
+答：read a.txt
+问：mem一下
+答：mem
+问：读一下todo.txt
+答：read todo.txt
+问：有什么命令
+答：help
+问：打开todo.txt
+答：read todo.txt
+问：自动获取网络
+答：dhcp
+问：打开桌面
+答：desktop
+问：不要readme.md了
+答：del readme.md
+问：屏幕太乱了
+答：clear
+问：访问example.com
+答：web example.com
+问：输出今天真开心
+答：echo 今天真开心
+问：打印今天真开心
+答：echo 今天真开心
+问：有信吗
+答：recv
+问：写个文件叫a.txt内容是你世密密密
+答：write a.txt 你世密密密
+问：删除game.sav
+答：del game.sav
+问：把xhg.txt删了
+答：del xhg.txt
+问：读一下note.txt
+答：read note.txt
+问：看看todo.txt的内容
+答：read todo.txt
+问：看看磁盘文件
+答：mls
+问：测试192.168.1.1通不通
+答：ping 192.168.1.1
+问：数数心跳
+答：ticks
+问：看看环境变量
+答：env
+问：打开xhg.txt
+答：read xhg.txt
+问：退出登录
+答：exit
+问：切到调试身份
+答：su 2000
+问：写个文件叫note.txt内容是学码世好
+答：write note.txt 学码世好
+问：命令大全
+答：help
+问：su 2000
+答：su 2000
+问：喊一句今天真开心
+答：echo 今天真开心
+问：内存够用吗
+答：mem
+问：这里都有啥文件
+答：ls
+问：访问news.cn
+答：web news.cn
+问：看看文件
+答：ls
+问：新建game.sav写上呀学试你试你习试世
+答：write game.sav 呀学试你试你习试世
+问：读一下a.txt
+答：read a.txt
+问：喊一句测试一下
+答：echo 测试一下
+问：删掉xhg.txt
+答：del xhg.txt
+问：不玩了退出
+答：exit
+问：看看game.sav的内容
+答：read game.sav
+问：读一下readme.md
+答：read readme.md
+问：看看内存
+答：mem
+问：清屏
+答：clear
+问：不要todo.txt了
+答：del todo.txt
+问：擦一下屏幕
+答：clear
+问：su 1000
+答：su 1000
+问：心跳多少了
+答：ticks
+问：我是谁
+答：whoami
+问：输出测试一下
+答：echo 测试一下
+问：显示xhg.txt
+答：read xhg.txt
+问：打开game.sav
+答：read game.sav
+问：访问baidu.com
+答：web baidu.com
+问：打开baidu.com
+答：web baidu.com
+问：网络状态
+答：net
+问：收一下消息
+答：recv
+问：pwinfo
+答：pwinfo
+问：说英文
+答：lang en
+问：有哪些环境变量
+答：env
+问：连10.0.2.2试试
+答：ping 10.0.2.2
+问：删除note.txt
+答：del note.txt
+问：不要xhg.txt了
+答：del xhg.txt
+问：输出你好呀
+答：echo 你好呀
+问：把game.sav删了
+答：del game.sav
+问：新建todo.txt写上测试油油加世油测密世学
+答：write todo.txt 测试油油加世油测密世学
+问：net一下
+答：net
+问：打开news.cn
+答：web news.cn
+问：我要打中文
+答：py
+问：开网站服务
+答：serve
+问：tasks一下
+答：tasks
+问：打开xhg.os
+答：web xhg.os
+问：喊一句XHG大法好
+答：echo XHG大法好
+问：ai 你好
+答：ai hello
+问：心跳数是多少
+答：ticks
+问：把你世密密密写进a.txt
+答：write a.txt 你世密密密
+问：desktop
+答：desktop
+问：切到英文
+答：lang en
+问：ping一下10.0.2.2
+答：ping 10.0.2.2
+问：浏览baidu.com
+答：web baidu.com
+问：把网页服务开起来
+答：serve
+问：网页xhg.os
+答：web xhg.os
+问：上baidu.com看看
+答：web baidu.com
+问：内存情况
+答：mem
+问：显示readme.md
+答：read readme.md
+问：怎么用
+答：help
+问：说中文
+答：lang cn
+问：打印测试一下
+答：echo 测试一下
+问：看看桌面
+答：desktop
+问：删掉game.sav
+答：del game.sav
+问：要最高权限
+答：su
+问：浏览news.cn
+答：web news.cn
+问：打印你好呀
+答：echo 你好呀
+问：whoami
+答：whoami
+问：写个文件叫todo.txt内容是测试油油加世油测密世学
+答：write todo.txt 测试油油加世油测密世学
+问：新建xhg.txt写上学试学世加测你
+答：write xhg.txt 学试学世加测你
+问：删除a.txt
+答：del a.txt
+问：显示note.txt
+答：read note.txt
+问：开拼音
+答：py
+问：内存还剩多少
+答：mem
+问：删除xhg.txt
+答：del xhg.txt
+问：把a.txt删了
+答：del a.txt
+问：把学码世好写进note.txt
+答：write note.txt 学码世好
+问：拼音输入法
+答：py
+问：看看有什么文件
+答：ls
+问：上example.com看看
+答：web example.com
+问：开机多长时间
+答：uptime
+问：问问AI你好
+答：ai hello
+问：删掉note.txt
+答：del note.txt
+问：xhg.txt里写了啥
+答：read xhg.txt
+问：列一下目录
+答：ls
+问：删除readme.md
+答：del readme.md
+问：开机多久了
+答：uptime
+问：看看帮助
+答：help
+问：写个文件叫xhg.txt内容是学试学世加测你
+答：write xhg.txt 学试学世加测你
+问：把todo.txt删了
+答：del todo.txt
+问：让AI自我介绍
+答：ai hello
+问：喊一句你好呀
+答：echo 你好呀
+问：mls
+答：mls
+问：ping一下10.0.2.15
+答：ping 10.0.2.15
+问：退回去
+答：exit
+问：我现在是什么身份
+答：whoami
+问：serve一下
+答：serve
+问：新建note.txt写上学码世好
+答：write note.txt 学码世好
+问：系统跑了多久
+答：uptime
+问：连192.168.1.1试试
+答：ping 192.168.1.1
+问：exit
+答：exit
+问：ping一下192.168.1.1
+答：ping 192.168.1.1
+问：看看任务
+答：tasks
+问：换成英文
+答：lang en
+问：不要note.txt了
+答：del note.txt
+问：升到uid 2000
+答：su 2000
+问：任务列表
+答：tasks
+问：清空屏幕
+答：clear
+问：note.txt里写了啥
+答：read note.txt
+问：删掉a.txt
+答：del a.txt
+问：看看a.txt的内容
+答：read a.txt
+问：打印XHG大法好
+答：echo XHG大法好
+问：打开a.txt
+答：read a.txt
+问：看看版本信息
+答：pwinfo
+问：打开note.txt
+答：read note.txt
+问：登录核心服务
+答：su 1000
+问：用中文
+答：lang cn
+问：不要game.sav了
+答：del game.sav
+问：切到中文
+答：lang cn
+问：要个新地址
+答：dhcp
+问：问一下AI你是谁
+答：ai hello
+问：访问xhg.os
+答：web xhg.os
+问：连10.0.2.15试试
+答：ping 10.0.2.15
+问：切到管理员
+答：su
+问：读一下game.sav
+答：read game.sav
+问：第二块盘有什么
+答：mls
+问：说今天真开心
+答：echo 今天真开心
+问：看看动画
+答：art
+问：网页example.com
+答：web example.com
+问：浏览example.com
+答：web example.com
+问：帮助
+答：help
+问：用英文
+答：lang en
+问：说测试一下
+答：echo 测试一下
+问：浏览xhg.os
+答：web xhg.os
+问：测试10.0.2.15通不通
+答：ping 10.0.2.15
+问：上xhg.os看看
+答：web xhg.os
+问：要核心服务权限
+答：su 1000
+问：问AI今天天气
+答：ai 今天天气怎么样
+问：打开example.com
+答：web example.com
+问：看看xhg.txt的内容
+答：read xhg.txt
+问：把note.txt删了
+答：del note.txt
+问：ls一下
+答：ls
+问：现在跑着什么任务
+答：tasks
+问：写个文件叫game.sav内容是呀学试你试你习试世
+答：write game.sav 呀学试你试你习试世
+问：pwinfo一下
+答：pwinfo
+问：变成root
+答：su
+问：打开拼音输入
+答：py
+问：运行多久了
+答：uptime
+问：当网站
+答：serve
+问：把测试油油加世油测密世学写进todo.txt
+答：write todo.txt 测试油油加世油测密世学
+问：env一下
+答：env
+问：切到系统服务身份
+答：su 1000
+问：分配个ip
+答：dhcp
+问：recv
+答：recv
+问：不要a.txt了
+答：del a.txt
+问：上news.cn看看
+答：web news.cn
+问：art一下
+答：art
+问：要调试权限
+答：su 2000
+问：说你好呀
+答：echo 你好呀
+问：删掉readme.md
+答：del readme.md
+问：显示game.sav
+答：read game.sav
+问：看看收件箱
+答：recv
+问：写个文件叫readme.md内容是密呀习密密码密
+答：write readme.md 密呀习密密码密
+问：ticks
+答：ticks
+问：放个动画
+答：art
+问：测试10.0.2.2通不通
+答：ping 10.0.2.2
+问：教我怎么用
+答：help
+问：删除todo.txt
+答：del todo.txt
+问：让AI说说天气
+答：ai 今天天气怎么样
+问：a.txt里写了啥
+答：read a.txt
+问：来个动画
+答：art
+问：看看note.txt的内容
+答：read note.txt
+问：列出文件
+答：ls
+问：看看网络
+答：net
+问：打开readme.md
+答：read readme.md
+问：升到uid 1000
+答：su 1000
+问：新建a.txt写上你世密密密
+答：write a.txt 你世密密密
+问：当前用户是谁
+答：whoami
+问：把密呀习密密码密写进readme.md
+答：write readme.md 密呀习密密码密
+问：网页baidu.com
+答：web baidu.com
+问：网络怎么样了
+答：net
+问：uptime
+答：uptime
+问：删掉todo.txt
+答：del todo.txt
+问：readme.md里写了啥
+答：read readme.md
+问：显示a.txt
+答：read a.txt
+问：mem一下
+答：mem
+问：读一下todo.txt
+答：read todo.txt
+问：有什么命令
+答：help
+问：打开todo.txt
+答：read todo.txt
+问：自动获取网络
+答：dhcp
+问：打开桌面
+答：desktop
+问：不要readme.md了
+答：del readme.md
+问：屏幕太乱了
+答：clear
+问：访问example.com
+答：web example.com
+问：输出今天真开心
+答：echo 今天真开心
+问：打印今天真开心
+答：echo 今天真开心
+问：有信吗
+答：recv
+问：写个文件叫a.txt内容是你世密密密
+答：write a.txt 你世密密密
+问：删除game.sav
+答：del game.sav
+问：把xhg.txt删了
+答：del xhg.txt
+问：读一下note.txt
+答：read note.txt
+问：看看todo.txt的内容
+答：read todo.txt
+问：看看磁盘文件
+答：mls
+问：测试192.168.1.1通不通
+答：ping 192.168.1.1
+问：数数心跳
+答：ticks
+问：看看环境变量
+答：env
+问：打开xhg.txt
+答：read xhg.txt
+问：退出登录
+答：exit
+问：切到调试身份
+答：su 2000
+问：写个文件叫note.txt内容是学码世好
+答：write note.txt 学码世好
+问：命令大全
+答：help
+问：su 2000
+答：su 2000
+问：喊一句今天真开心
+答：echo 今天真开心
+问：内存够用吗
+答：mem
+问：这里都有啥文件
+答：ls
+问：访问news.cn
+答：web news.cn
+问：看看文件
+答：ls
+问：新建game.sav写上呀学试你试你习试世
+答：write game.sav 呀学试你试你习试世
+问：读一下a.txt
+答：read a.txt
+问：喊一句测试一下
+答：echo 测试一下
+问：删掉xhg.txt
+答：del xhg.txt
+问：不玩了退出
+答：exit
+问：看看game.sav的内容
+答：read game.sav
+问：读一下readme.md
+答：read readme.md
+问：看看内存
+答：mem
+问：清屏
+答：clear
+问：不要todo.txt了
+答：del todo.txt
+问：擦一下屏幕
+答：clear
+问：su 1000
+答：su 1000
+问：心跳多少了
+答：ticks
+问：我是谁
+答：whoami
+问：输出测试一下
+答：echo 测试一下
+问：显示xhg.txt
+答：read xhg.txt
+问：打开game.sav
+答：read game.sav
+问：访问baidu.com
+答：web baidu.com
+问：打开baidu.com
+答：web baidu.com
+问：网络状态
+答：net
+问：收一下消息
+答：recv
+问：pwinfo
+答：pwinfo
+问：说英文
+答：lang en
+问：有哪些环境变量
+答：env
+问：连10.0.2.2试试
+答：ping 10.0.2.2
+问：删除note.txt
+答：del note.txt
+问：不要xhg.txt了
+答：del xhg.txt
+问：输出你好呀
+答：echo 你好呀
+问：把game.sav删了
+答：del game.sav
+问：新建todo.txt写上测试油油加世油测密世学
+答：write todo.txt 测试油油加世油测密世学
+问：net一下
+答：net
+问：打开news.cn
+答：web news.cn
+问：我要打中文
+答：py
+问：开网站服务
+答：serve
+问：tasks一下
+答：tasks
+问：打开xhg.os
+答：web xhg.os
+问：喊一句XHG大法好
+答：echo XHG大法好
+问：ai 你好
+答：ai hello
+问：心跳数是多少
+答：ticks
+问：把你世密密密写进a.txt
+答：write a.txt 你世密密密
+问：desktop
+答：desktop
+问：切到英文
+答：lang en
+问：ping一下10.0.2.2
+答：ping 10.0.2.2
+问：浏览baidu.com
+答：web baidu.com
+问：把网页服务开起来
+答：serve
+问：网页xhg.os
+答：web xhg.os
+问：上baidu.com看看
+答：web baidu.com
+问：内存情况
+答：mem
+问：显示readme.md
+答：read readme.md
+问：怎么用
+答：help
+问：说中文
+答：lang cn
+问：打印测试一下
+答：echo 测试一下
+问：看看桌面
+答：desktop
+问：删掉game.sav
+答：del game.sav
+问：要最高权限
+答：su
+问：浏览news.cn
+答：web news.cn
+问：打印你好呀
+答：echo 你好呀
+问：whoami
+答：whoami
+问：写个文件叫todo.txt内容是测试油油加世油测密世学
+答：write todo.txt 测试油油加世油测密世学
+问：新建xhg.txt写上学试学世加测你
+答：write xhg.txt 学试学世加测你
+问：删除a.txt
+答：del a.txt
+问：显示note.txt
+答：read note.txt
+问：开拼音
+答：py
+问：内存还剩多少
+答：mem
+问：删除xhg.txt
+答：del xhg.txt
+问：把a.txt删了
+答：del a.txt
+问：把学码世好写进note.txt
+答：write note.txt 学码世好
+问：拼音输入法
+答：py
+问：看看有什么文件
+答：ls
+问：上example.com看看
+答：web example.com
+问：开机多长时间
+答：uptime
+问：问问AI你好
+答：ai hello
+问：删掉note.txt
+答：del note.txt
+问：xhg.txt里写了啥
+答：read xhg.txt
+问：列一下目录
+答：ls
+问：删除readme.md
+答：del readme.md
+问：开机多久了
+答：uptime
+问：看看帮助
+答：help
+问：写个文件叫xhg.txt内容是学试学世加测你
+答：write xhg.txt 学试学世加测你
+问：把todo.txt删了
+答：del todo.txt
+问：让AI自我介绍
+答：ai hello
+问：喊一句你好呀
+答：echo 你好呀
+问：mls
+答：mls
+问：ping一下10.0.2.15
+答：ping 10.0.2.15
+问：退回去
+答：exit
+问：我现在是什么身份
+答：whoami
+问：serve一下
+答：serve
+问：新建note.txt写上学码世好
+答：write note.txt 学码世好
+问：系统跑了多久
+答：uptime
+问：连192.168.1.1试试
+答：ping 192.168.1.1
+问：exit
+答：exit
+问：ping一下192.168.1.1
+答：ping 192.168.1.1
+问：看看任务
+答：tasks
+问：换成英文
+答：lang en
+问：不要note.txt了
+答：del note.txt
+问：升到uid 2000
+答：su 2000
+问：任务列表
+答：tasks
+问：清空屏幕
+答：clear
+问：note.txt里写了啥
+答：read note.txt
