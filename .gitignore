@@ -1,0 +1,9 @@
+*.o
+*.img
+*.log
+__pycache__/
+ff_case_logs/
+ml/
+wp10/
+*.bak*
+firefox-*.tar.*

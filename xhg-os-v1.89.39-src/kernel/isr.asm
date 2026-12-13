@@ -1,0 +1,310 @@
+; ============================================================
+; MiniOS v0.5 — 中断包装器 + 任务启动
+; timer_stub：保现场 → 调调度器换栈 → 恢复现场 → iretq
+; start_task：切到伪造好的任务栈帧，iretq 直接进任务
+; ============================================================
+
+[bits 64]
+
+extern kb_handler
+extern mouse_irq
+extern sched_tick
+extern pf_handler
+; v1.60 KPTI：切换锚点（kpti.c 维护）
+extern kpti_kcr3
+extern kpti_ucr3
+extern kpti_scratch
+
+; ---- KPTI 进内核：中断可能来自 ring3（影子 CR3）也可能来自
+; ---- ring0（内核 CR3）。看 iret 帧的 CS RPL：=3 才换表。
+; ---- rax 是现场寄存器不能砸，借 scratch 过一手。
+%macro KPTI_ENTER 0
+    test dword [rsp + 8], 3
+    jz %%kern
+    mov [rel kpti_scratch], rax
+    mov rax, [rel kpti_kcr3]
+    mov cr3, rax
+    mov rax, [rel kpti_scratch]
+%%kern:
+%endmacro
+
+; ---- v1.60 补课（12-05）：带错误码的异常（#PF/#GP 等）CPU 多压一个
+; ---- 错误码，[rsp+8] 是 RIP 不是 CS——照 KPTI_ENTER 检查会把 RIP
+; ---- 低位当 RPL（实测用户态故障 RIP=4017D0 低位 00 被判成内核态，
+; ---- 不换表，pf_handler 在影子 CR3 上跑内核代码二次 #PF 停机）。
+; ---- 这类桩的 CS 在 [rsp+16]。
+%macro KPTI_ENTER_EC 0
+    test dword [rsp + 16], 3
+    jz %%kern
+    mov [rel kpti_scratch], rax
+    mov rax, [rel kpti_kcr3]
+    mov cr3, rax
+    mov rax, [rel kpti_scratch]
+%%kern:
+%endmacro
+
+; ---- KPTI 回用户：15 个寄存器弹完、rsp 指回 iret 帧（[rsp]=RIP、
+; ---- [rsp+8]=CS）。帧 RPL=3 才换影子；换表砸 rax 无妨——iretq 不看它。
+; ---- cli 关中断：换表窗口里再来的中断会在影子 CR3 上跑内核代码
+; ---- （内核正文不在白名单，取指必 #PF）。iretq 按帧 RFLAGS 恢复 IF。
+%macro KPTI_EXIT 0
+    test dword [rsp + 8], 3
+    jz %%nosw
+    cli
+    push rax
+    mov rax, [rel kpti_ucr3]
+    mov cr3, rax
+    pop rax
+%%nosw:
+%endmacro
+
+global kb_stub
+global mouse_stub
+global timer_stub
+global start_task
+global pf_stub
+global default_stub
+global default_stub_ec
+extern default_handler
+
+kb_stub:
+    KPTI_ENTER
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    call kb_handler
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    KPTI_EXIT
+    iretq
+
+mouse_stub:
+    KPTI_ENTER
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    call mouse_irq
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    KPTI_EXIT
+    iretq
+
+timer_stub:
+    KPTI_ENTER
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp            ; 当前任务的现场指针
+    call sched_tick         ; 返回下一个任务的现场指针
+    mov rsp, rax
+    add rsp, 8              ; 跳过旧的 call 返回地址
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    KPTI_EXIT
+    iretq
+
+; start_task(rdi = 任务现场指针)：伪造现场走同一套恢复路径
+start_task:
+    mov rsp, rdi
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
+; 页错误（14 号异常）：CPU 多压了一个错误码。
+; 压栈顺序：SS RSP RFLAGS CS RIP ERR，再压我们的 15 个寄存器。
+; pf_handler 可能改帧里的 RIP（跳过闯祸指令），返回后跳过错误码 iretq。
+pf_stub:
+    KPTI_ENTER_EC
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp
+    call pf_handler
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    add rsp, 8              ; 丢掉错误码，对齐 iretq 帧
+    KPTI_EXIT
+    iretq
+
+; v1.13 — 兜底异常桩（0~31 号异常通用，#PF 除外）。
+; 以前这些门全指向 0，用户程序一踩非法指令（比如没开 OSFXSR
+; 时的 SSE）就 #UD → 无门 → #PF → #DF 三重重启，屏幕直接回到
+; 开机画面，查都查不了。现在统一接住：报个 RIP 就回 shell。
+; 注意：有的异常带错误码有的不带。v1.14 起分两个桩：
+; default_stub 按「不带」读帧（RIP 在 15*8）；
+; default_stub_ec 按「带」读帧（错误码在 15*8，RIP 在 16*8），
+; idt.c 把 #DF/#TS/#NP/#SS/#GP/#AC/#CP 指到它。
+default_stub:
+    KPTI_ENTER
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp
+    xor esi, esi            ; has_ec = 0
+    call default_handler    ; noreturn：回 shell
+
+default_stub_ec:
+    KPTI_ENTER_EC
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp
+    mov esi, 1              ; has_ec = 1
+    call default_handler    ; noreturn：回 shell
+
+; ---- v1.63 SMP：AP 本地定时器桩（向量 0x50）----
+; AP 只跑内核任务（heartbeat），永远 ring0，不换 KPTI 影子表。
+; 完整保现场 → 调每核调度器（ap_sched_tick，账本在 sched.c）→
+; 恢复现场 → iretq。EOI 在调度器里统一写 LAPIC。
+extern ap_sched_tick
+global ap_timer_stub
+ap_timer_stub:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp            ; 当前任务的现场指针
+    call ap_sched_tick      ; 返回（可能换成的）任务现场指针
+    mov rsp, rax
+    add rsp, 8              ; 跳过旧的 call 返回地址
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
