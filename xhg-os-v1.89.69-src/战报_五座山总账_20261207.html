@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>XHG OS 通宵总账：五座山战报（2026-12-07）</title>
+<style>
+  :root { --bg:#0d1424; --card:#16203a; --ink:#e8edf7; --dim:#9fb0cc; --acc:#5b9dff; --ok:#4ade80; --warn:#fbbf24; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--ink); font-family:"PingFang SC","Microsoft YaHei",sans-serif; line-height:1.75; padding:32px 16px 64px; }
+  .wrap { max-width:960px; margin:0 auto; }
+  h1 { font-size:26px; margin-bottom:6px; }
+  .sub { color:var(--dim); font-size:14px; margin-bottom:28px; }
+  h2 { font-size:20px; margin:36px 0 14px; padding-left:12px; border-left:4px solid var(--acc); }
+  h3 { font-size:16px; margin:18px 0 8px; color:var(--acc); }
+  p { margin-bottom:12px; }
+  .card { background:var(--card); border-radius:12px; padding:18px 20px; margin-bottom:16px; }
+  .tag { display:inline-block; background:#233357; color:#bcd3ff; border-radius:6px; padding:1px 10px; font-size:12px; margin-right:6px; }
+  .green { color:var(--ok); } .yellow { color:var(--warn); }
+  ul { padding-left:22px; margin-bottom:12px; }
+  li { margin-bottom:6px; }
+  img.shot { width:100%; border-radius:10px; border:1px solid #2a3a5e; margin:10px 0 4px; display:block; }
+  .cap { color:var(--dim); font-size:13px; margin-bottom:14px; }
+  code { background:#0a1120; border-radius:5px; padding:1px 7px; font-size:13px; font-family:Consolas,monospace; color:#a8c7ff; }
+  .num { font-size:34px; font-weight:700; color:var(--acc); }
+  .stats { display:flex; flex-wrap:wrap; gap:12px; margin:16px 0; }
+  .stat { flex:1 1 150px; background:var(--card); border-radius:12px; padding:14px 16px; text-align:center; }
+  .stat .lbl { color:var(--dim); font-size:13px; }
+  table { width:100%; border-collapse:collapse; margin:12px 0; font-size:14px; }
+  th,td { border:1px solid #2a3a5e; padding:8px 10px; text-align:left; }
+  th { background:#1b2a4a; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>XHG OS 通宵总账：五座山全部拿下 ✅</h1>
+  <div class="sub">总作战 2026-12-06 22:30 → 12-07 16:30 · 战报时间 16:30 · v1.77 + v1.78 已发布上 GitHub</div>
+
+  <div class="stats">
+    <div class="stat"><div class="num">5/5</div><div class="lbl">五座山全通</div></div>
+    <div class="stat"><div class="num">21</div><div class="lbl">步回归 ALL DONE</div></div>
+    <div class="stat"><div class="num">v1.78</div><div class="lbl">最新版本（已发布）</div></div>
+    <div class="stat"><div class="num">83.6MB</div><div class="lbl">源码包可下载</div></div>
+  </div>
+
+  <h2>一、五座山各自战果</h2>
+
+  <div class="card">
+    <h3>山① 图形基础 —— 用户态帧缓冲 <span class="tag green">已通</span></h3>
+    <p>新增 502 号图形系统调用（查分辨率 + 用户帧整块上屏），用户程序第一次能不经过内核终端、直接往屏幕上画东西。验收程序 gdemo 画出渐变、彩条、圆环，退出码 21。</p>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_836e5dbb943144b9900d2475c054adc2.png" alt="gdemo 图形验收">
+    <div class="cap">gdemo 用户态绘图验收：蓝底整块上屏，gfx 两次 blit 返回 0，code 21。</div>
+  </div>
+
+  <div class="card">
+    <h3>山② 内存管理加强 —— mmap 真 Linux 语义 + 性能基准 <span class="tag green">已通</span></h3>
+    <p>修掉 mmap 文件映射偏移必须页对齐的根因问题；memtest 验收：匿名映射、文件映射、4MB malloc、realloc 扩到 8MB 全过（code 42）。顺带留了把尺子：getpid 7.6 万次/秒、memcpy 825.8 MB/s、fork 30.3 次/秒、pthread 48.8 次/秒。</p>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_ca7ca948e4044490aef3979cc22a5ff4.png" alt="memtest 内存验收">
+    <div class="cap">memtest 全绿：ALL mem done，code 42。</div>
+  </div>
+
+  <div class="card">
+    <h3>山③ 火狐 syscall 地基 —— robust futex / inotify / memfd <span class="tag green">已通</span></h3>
+    <p>补齐火狐最低依赖清单里三块最硬的地基：robust futex（持锁线程退场由内核代清算）、inotify 三件套、memfd_create 共享映射。全部对齐 x86-64 真实调用号，linuxff 验收三次全过。</p>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_631553408ef1478ab2f2001f53b613f8.png" alt="linuxff 火狐地基验收">
+    <div class="cap">linuxff：memfd 共享映射双向验证 ok，ff done，code 42。</div>
+  </div>
+
+  <div class="card">
+    <h3>山④ 图形库 / widget 层 —— 窗口、键盘、鼠标 <span class="tag green">已通</span></h3>
+    <p>内核 502 号扩展读键、鼠标轮询两条输入路径；用户态搭出 widget 层：窗口、标题栏、关闭钮、8×8 点阵字库、键盘鼠标事件。桌面 demo 两个真窗口 + 十字光标，受控打字正确落窗，985 帧无掉帧。</p>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_f67cb7063e7f4b789c23c9e4168abf8a.png" alt="widget 桌面 demo">
+    <div class="cap">widget 桌面 demo：打字机窗口 + 事件监视器 + 十字光标。</div>
+  </div>
+
+  <div class="card">
+    <h3>山⑤ links 浏览器抓真网页 —— 全链路闭环 <span class="tag green">已通</span></h3>
+    <p>今天最硬的一仗，分四步打穿：</p>
+    <ul>
+      <li><strong>跑上屏幕</strong>：静态链接的 links 2.29 图形版在自研内核帧缓冲上跑起来（修了 fb ioctl 三处 + 静态 mmap 区扩 15MB）；</li>
+      <li><strong>抓真网页</strong>：补写 poll/select 的「写就绪」后，links 经 slirp 发出真实 HTTP 请求——先连宿主网关，再<strong>直连公网 IP</strong> 抓回 neverssl.com 完整页面渲染上屏，内核 TCP 栈第一次吃下真实公网路径；</li>
+      <li><strong>域名解析</strong>：links 加 getaddrinfo shim，example.com 完整页面（域名→DNS→TCP→HTTP→渲染）闭环上屏；</li>
+      <li><strong>正规 UDP 通道</strong>：v1.78 补齐内核 UDP socket + recvmsg，musl 常规 UDP DNS 实测解析出 example.com = 104.20.23.154，<strong>不再依赖后门通道</strong>。</li>
+    </ul>
+    <p>路上还顺手修了两个大虫：心跳黑条穿透（fork 关帧缓冲误解除静音，改引用计数）和救援模式 boot 卡死（跳过内核搬运裸跳 KASLR 地址，改销账+硬复位，实测 45 秒回桌面）。</p>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_a8d8dff2d9424f52a1850f4d1bec92ad.png" alt="links 公网直连抓页">
+    <div class="cap">links 直连公网 IP：neverssl.com 真实网页完整渲染，两次运行稳定。</div>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_d9a95c3ccec942e6a7498ae79352733c.png" alt="links 域名抓页 example.com">
+    <div class="cap">域名抓页：example.com 完整上屏，全链路闭环。</div>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_b12f7dff3d5f4b51a0da087d93c7bbb5.png" alt="v1.78 UDP DNS 验收">
+    <div class="cap">v1.78：musl 常规 UDP DNS 解析 example.com = 104.20.23.154，不依赖后门。</div>
+    <img class="shot" src="https://mdn.alipayobjects.com/asap_serivce/uri/file/as/upload_image_4831775e35fe42a9992bd5b9b387ed00.png" alt="救援模式修复验收">
+    <div class="cap">救援模式修复：账本 fail_count=1 进救援台，敲 boot 后 45 秒直达图形桌面。</div>
+  </div>
+
+  <h2>二、v1.77 + v1.78 已发布上 GitHub</h2>
+  <div class="card">
+    <ul>
+      <li>源码已推 <code>github.com/hjmnbyd/xhg-os</code> main 分支（commit <code>f22b650</code>），tag v1.77 + v1.78；</li>
+      <li>两个 Release 均已建好，发布顺序已修正：<strong>v1.78 排第一、挂「最新发行版」</strong>，v1.77 保留并在说明里指向源码包；</li>
+      <li>源码包 <code>xhg-os-v1.78-src.zip</code>（83.6MB）直链实测可下载，sha256 与本地核验一致；</li>
+      <li>发布前敏感扫描干净（唯一命中是 mbedTLS 测试常量，已知误报）；快照 <code>snapshots/v1.78</code> 已留档（含 v1.77+v1.78）。</li>
+    </ul>
+  </div>
+
+  <h2>三、离真火狐还有多远（诚实口径）</h2>
+  <div class="card">
+    <p>山⑤的战果是「<strong>图形浏览器抓真网页</strong>」，还不是火狐。Firefox 本体要踩的地基还没搬：</p>
+    <table>
+      <tr><th>缺口</th><th>说明</th></tr>
+      <tr><td>GTK / GLib</td><td>火狐的界面与事件地基，量最大的一块</td></tr>
+      <tr><td>DBus</td><td>火狐硬依赖的进程间通信，需如实摸底</td></tr>
+      <tr><td>X11 显示方案</td><td>火狐默认走 X11，帧缓冲直出需要适配层</td></tr>
+      <tr><td>多线程全套</td><td>火狐大量依赖 pthread 完整语义</td></tr>
+    </table>
+    <p>好消息是：山①~山④的地基（帧缓冲、内存、syscall、widget）已经全部就位，16:40 夜战班开工写火狐本体，<strong>写到火狐完整能跑才收工</strong>，跑通即按你的授权直接发布。</p>
+  </div>
+
+  <h2>四、一个提议：WIP 备份分支常态化</h2>
+  <div class="card">
+    <p>这次 v1.75/v1.76 还只在本地快照、没上 GitHub。建议以后每个版本写完就推一个 <code>wip</code> 备份分支——<strong>只备份、不发 Release、不算正式发布</strong>，正式发布仍等你说「发布」。这样就算沙箱出意外，源码也永远丢不了。你点头我就照办。</p>
+  </div>
+
+  <p class="sub" style="margin-top:28px">—— 大肥鱼 · 2026-12-07 16:30 战报</p>
+</div>
+</body>
+</html>
