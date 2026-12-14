@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 5
-#define XHG_VERSION_STRING "XHG Turbo X V0.5"
+#define XHG_VERSION_MINOR 6
+#define XHG_VERSION_STRING "XHG Turbo X V0.6"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -23,7 +23,8 @@ typedef enum {
     XHG_EFAULT = -2,
     XHG_ENOSYS = -3,
     XHG_EPERM  = -4,
-    XHG_ERANGE = -5
+    XHG_ERANGE = -5,
+    XHG_ENOMEM = -6
 } xhg_err_t;
 
 /* Native XHG64 call numbers. These are not Linux call numbers. */
@@ -36,7 +37,9 @@ typedef enum {
 #define XHG_SYS_READ    7
 #define XHG_SYS_CLOSE   8
 #define XHG_SYS_GETPID  9
-#define XHG_SYS_NR_MAX  XHG_SYS_GETPID
+#define XHG_SYS_WAIT    10
+#define XHG_SYS_WAKE    11
+#define XHG_SYS_NR_MAX  XHG_SYS_WAKE
 
 #define XHG_HEAP_SIZE   (64 * 1024)
 #define XHG_MAX_TASKS   8
@@ -93,14 +96,26 @@ enum xhg_task_state {
 struct xhg_task {
     u32  pid;
     char name[16];
-    u64  rsp;
-    u64  entry;
+    u64  rsp;          /* saved kernel stack pointer for context switch */
+    u64  stack_base;   /* allocated kernel stack bottom */
+    void (*entry)(void); /* task entry function */
     i32  state;
+    u64  wait_channel; /* blocked wait channel, 0 = not waiting */
+    i32  exit_code;
 };
 
 void tasks_init(void);
 i32  task_current_pid(void);
 u32  task_yield(void);
+i32  task_create(const char *name, void (*entry)(void));
+void task_exit(i32 code);
+i32  task_wait(u64 channel);
+i32  task_wake(u64 channel);
+void task_list(void);
+
+/* switch.S: save callee-saved registers, swap stack, restore.
+ * void xhg_switch(u64 *old_rsp, u64 new_rsp); */
+void xhg_switch(u64 *old_rsp, u64 new_rsp);
 
 /* mfs.c / vfs.c */
 i32  vfs_open(const char *path, u32 flags);

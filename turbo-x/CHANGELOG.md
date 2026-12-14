@@ -1,5 +1,34 @@
 # XHG Turbo X 更新记录
 
+## V0.6 — 2026-12-15
+
+### 真实上下文切换
+
+- 新增 `switch.S`：`xhg_switch(old_rsp, new_rsp)` 保存 callee-saved 寄存器（rbx/rbp/r12–r15），切换栈指针后恢复，`ret` 跳到新任务入口。
+- 重写 `proc.c`：
+  - `task_create` 为新任务分配 4 KB 内核栈，构造初始帧（返回地址指向 `task_trampoline`，callee-saved 寄存器清零），首次切换后由 trampoline 调用入口函数，返回后自动 `task_exit`。
+  - `task_schedule` 轮询选择下一个 READY 任务，无就绪任务时回退 idle（task 0），切换前保存旧任务 rsp。
+  - `task_yield` 改为真实让出：当前任务置 READY 后调度，不再是 `hlt`。
+  - `task_exit` 标记 EXITED 并立即调度下一个任务。
+
+### 等待与唤醒
+
+- `task_wait(channel)`：当前任务置 BLOCKED 并记录等待通道，让出 CPU。
+- `task_wake(channel)`：唤醒所有匹配通道的 BLOCKED 任务，返回唤醒数量。
+- 新增原生调用 `XHG_SYS_WAIT(10)`、`XHG_SYS_WAKE(11)`；`YIELD(4)` 接到真实调度。
+
+### 交互与校验
+
+- `shell.c` 新增 `tasks` 命令列出 pid/名称/状态，`spawn` 命令创建一个演示 worker 并让出 CPU，验证切换路径。
+- `main.c` 启动信息模块列表更新为上下文切换/等待唤醒。
+- freestanding `-m64` 编译链接无警告（`-Wall -Wextra` 亦无告警），产物 ELF64 x86-64，BSS 红线通过；`build/` 不进 Git。
+
+### 尚未完成
+
+- 定时器中断与抢占式调度（当前为协作式，任务主动 yield/block/exit）。
+- ELF64 段装载、用户栈和 ring-3 跳转。
+- 独立磁盘镜像组装与 QEMU TCG 启动回归（本轮环境未装 QEMU，未做启动回归）。
+
 ## V0.5 — 2026-12-14
 
 ### 真实分页激活与 W^X

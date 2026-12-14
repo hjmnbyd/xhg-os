@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V0.5 — 真实分页激活、W^X 与 IDT 异常门接通**
+**版本：V0.6 — 真实上下文切换、轮询调度与等待唤醒**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.5 在 V0.4 骨架之上激活自有四级页表：身份映射低内存，内核按段拆分 W^X 权限，IDT 异常门接通 0–20 向量，异常打印后受控停机。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.6 在 V0.5 分页与异常门之上落地真实上下文切换：`xhg_switch` 保存/恢复 callee-saved 寄存器并换栈，`task_create` 分配内核栈构造初始帧，轮询调度在 READY 任务间切换，`task_wait/task_wake` 支持按通道阻塞与唤醒。
 
 ## 设计边界
 
@@ -23,9 +23,10 @@ turbo-x/
 │   ├── gdt.c         # GDT 与 TSS 骨架
 │   ├── idt.c         # IDT 表与异常报告路径
 │   ├── isr.S         # 完整 64 位寄存器异常帧汇编
+│   ├── switch.S     # 上下文切换（保存/恢复 callee-saved 寄存器并换栈）
 │   ├── mm.c          # 静态 bump 内核堆
 │   ├── vm.c          # 真实页表激活与 W^X 拆分
-│   ├── proc.c        # 进程表与协作式 yield
+│   ├── proc.c        # 进程表、轮询调度、上下文切换与等待唤醒
 │   ├── mfs.c         # 内存文件系统
 │   ├── vfs.c         # 文件描述符与 VFS 包装
 │   ├── elf.c         # ELF64 头校验与入口读取
@@ -69,15 +70,17 @@ cd turbo-x
 | 1 | `XHG_SYS_EXIT` | 记录退出码 |
 | 2 | `XHG_SYS_WRITE` | 向早期控制台输出字节 |
 | 3 | `XHG_SYS_VERSION` | 读取内核版本字符串 |
-| 4 | `XHG_SYS_YIELD` | 让出 CPU，执行 `hlt` |
+| 4 | `XHG_SYS_YIELD` | 让出 CPU，触发轮询调度 |
 | 5 | `XHG_SYS_TICKS` | 读取内核 tick 计数（当前为 0） |
 | 6 | `XHG_SYS_OPEN` | 打开或创建 MFS 文件 |
 | 7 | `XHG_SYS_READ` | 从文件描述符读取字节 |
 | 8 | `XHG_SYS_CLOSE` | 关闭文件描述符 |
 | 9 | `XHG_SYS_GETPID` | 返回当前进程号 |
+| 10 | `XHG_SYS_WAIT` | 按通道阻塞当前任务 |
+| 11 | `XHG_SYS_WAKE` | 唤醒匹配通道的阻塞任务 |
 
 ## 当前状态
 
-V0.5 已激活自有四级页表：身份映射 0–128 MB，内核槽按 `.text/.rodata/.data/.bss` 拆分 W^X 权限，CR3 切换完成；IDT 0–20 异常门接通，异常打印向量号与错误码后受控停机。`pginfo` 命令可查看 CR3 与 W^X 状态。
+V0.6 已实现真实上下文切换：`xhg_switch` 保存/恢复 callee-saved 寄存器并换栈，`task_create` 分配内核栈构造初始帧，轮询调度在 READY 任务间切换，`task_wait/task_wake` 支持按通道阻塞与唤醒。`tasks` 命令查看任务状态，`spawn` 命令创建演示 worker 验证切换路径。
 
-尚未落地的能力包括：完整上下文切换、等待/唤醒、ELF 段装载、ring-3 用户栈、独立磁盘镜像组装和 QEMU TCG 启动回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
+尚未落地的能力包括：定时器中断与抢占式调度、ELF 段装载、ring-3 用户栈、独立磁盘镜像组装和 QEMU TCG 启动回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。

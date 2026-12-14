@@ -12,8 +12,9 @@ rm -f build/*.o build/*.elf build/*.bin
 echo "[1/5] Assembling 64-bit entry..."
 "$CC" $CFLAGS -c kernel/entry.S -o build/entry.o
 
-echo "[2/5] Assembling interrupt frame stub..."
+echo "[2/5] Assembling interrupt frame stub and context switch..."
 "$CC" $CFLAGS -c kernel/isr.S -o build/isr.o
+"$CC" $CFLAGS -c kernel/switch.S -o build/switch.o
 
 echo "[3/5] Compiling kernel C sources..."
 for f in kernel/*.c; do

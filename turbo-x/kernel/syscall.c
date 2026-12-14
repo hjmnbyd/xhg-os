@@ -66,11 +66,16 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
         return copy_version((char *)a1, a2);
 
     case XHG_SYS_YIELD:
-        asm volatile("hlt");
-        return XHG_OK;
+        return (u64)task_yield();
 
     case XHG_SYS_TICKS:
         return xhg_ticks;
+
+    case XHG_SYS_WAIT:
+        return (u64)task_wait(a1);
+
+    case XHG_SYS_WAKE:
+        return (u64)task_wake(a1);
 
     case XHG_SYS_OPEN:
         return (u64)vfs_open((const char *)a1, (u32)a2);
