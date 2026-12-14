@@ -1,5 +1,32 @@
 # XHG Turbo X 更新记录
 
+## V0.5 — 2026-12-14
+
+### 真实分页激活与 W^X
+
+- 重写 `vm.c`：构建 PML4/PDPT/PD/PT 四级页表，身份映射 0–128 MB（2 MB 大页），内核槽 `0x4000000–0x41FFFFF` 改用 4 KB 页按段权限拆分。
+- 切换 CR3 激活自有页表，切换后刷新 TLB；`vm_get_cr3` 回读当前 CR3。
+- W^X 落地：`.text` 只读可执行（无写），`.rodata` 只读不可执行，`.data/.bss` 可读写不可执行。
+- `vm_map_region` 实现低内存身份 2 MB 映射；通用用户态映射留给 ring-3 里程碑。
+- `link.ld` 新增 `__text_start/__text_end/__ro_start/__ro_end/__data_start/__data_end/__bss_start/__bss_end` 段边界符号供页表拆分。
+
+### IDT 异常门接通
+
+- 重写 `isr.S`：为向量 0–20 生成独立 thunk（错误码向量 8/10/11/12/13/14/17 由 CPU 压错误码，其余压 dummy 0），公共入口按 `xhg_frame` 顺序保存 r15–rax，返回时逆序恢复并 `iretq`。
+- `idt.c` 注册 0–20 异常门到对应 thunk；异常处理打印向量号与错误码后受控停机，避免跑飞。
+- 修正 V0.4 骨架中寄存器压栈顺序与 `xhg_frame` 结构体不一致的问题。
+
+### 交互与校验
+
+- `main.c` 启动信息增加分页状态输出；`shell.c` 新增 `pginfo` 命令查看 CR3 与 W^X 状态。
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线检查通过；`build/` 不进 Git。
+
+### 尚未完成
+
+- 真实进程上下文切换、阻塞等待与唤醒。
+- ELF64 段装载、用户栈和 ring-3 跳转。
+- 独立磁盘镜像组装与 QEMU TCG 启动日志、心跳和崩溃关键词回归（本轮环境未装 QEMU，未做启动回归）。
+
 ## V0.4 — 2026-12-12
 
 ### CPU 与中断框架

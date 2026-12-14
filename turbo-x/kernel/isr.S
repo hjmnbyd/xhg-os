@@ -1,45 +1,87 @@
-/* Interrupt/exception frame stub for Turbo X.
- * The common path saves the full 64-bit register set before calling the C
- * exception handler. Per-vector entry thunks are generated when the IDT gates
- * are connected to real device/exception vectors in a later milestone.
+/* XHG Turbo X — exception entry stubs and common frame save.
+ *
+ * Stack layout after the thunk (low -> high):
+ *   r15..rax (saved by common), vector, error, rip, cs, rflags, ss
+ * This matches struct xhg_frame in xhg.h.
+ *
+ * Error-code vectors (8,10,11,12,13,14,17) have the CPU push the error code;
+ * the thunk only pushes the vector. Other vectors push a dummy error.
  */
 .text
 .extern xhg_exception_handler
-.globl xhg_isr_common
 
+.macro ISR_NOERR vec
+.globl isr_\vec
+isr_\vec:
+    push $0
+    push $\vec
+    jmp xhg_isr_common
+.endm
+
+.macro ISR_ERR vec
+.globl isr_\vec
+isr_\vec:
+    push $\vec
+    jmp xhg_isr_common
+.endm
+
+ISR_NOERR 0    /* #DE divide error */
+ISR_NOERR 1    /* #DB debug */
+ISR_NOERR 2    /* NMI */
+ISR_NOERR 3    /* #BP breakpoint */
+ISR_NOERR 4    /* #OF overflow */
+ISR_NOERR 5    /* #BR bound range */
+ISR_NOERR 6    /* #UD invalid opcode */
+ISR_NOERR 7    /* #NM device not available */
+ISR_ERR   8    /* #DF double fault */
+ISR_NOERR 9    /* #TS? reserved (no vector 9 in x86-64) */
+ISR_ERR   10   /* #TS invalid TSS */
+ISR_ERR   11   /* #NP segment not present */
+ISR_ERR   12   /* #SS stack segment */
+ISR_ERR   13   /* #GP general protection */
+ISR_ERR   14   /* #PF page fault */
+ISR_NOERR 15   /* reserved */
+ISR_NOERR 16   /* #MF x87 floating point */
+ISR_ERR   17   /* #AC alignment check */
+ISR_NOERR 18   /* #MC machine check */
+ISR_NOERR 19   /* #XM SIMD floating point */
+ISR_NOERR 20   /* #VE virtualization exception */
+
+.globl xhg_isr_common
 xhg_isr_common:
-    push %rax
-    push %rbx
-    push %rcx
-    push %rdx
-    push %rdi
-    push %rsi
-    push %rbp
-    push %r8
-    push %r9
-    push %r10
-    push %r11
-    push %r12
-    push %r13
-    push %r14
     push %r15
+    push %r14
+    push %r13
+    push %r12
+    push %r11
+    push %r10
+    push %r9
+    push %r8
+    push %rbp
+    push %rsi
+    push %rdi
+    push %rdx
+    push %rcx
+    push %rbx
+    push %rax
 
     mov %rsp, %rdi
     call xhg_exception_handler
 
-    pop %r15
-    pop %r14
-    pop %r13
-    pop %r12
-    pop %r11
-    pop %r10
-    pop %r9
-    pop %r8
-    pop %rbp
-    pop %rsi
-    pop %rdi
-    pop %rdx
-    pop %rcx
-    pop %rbx
     pop %rax
+    pop %rbx
+    pop %rcx
+    pop %rdx
+    pop %rdi
+    pop %rsi
+    pop %rbp
+    pop %r8
+    pop %r9
+    pop %r10
+    pop %r11
+    pop %r12
+    pop %r13
+    pop %r14
+    pop %r15
+    add $16, %rsp          /* skip vector + error */
     iretq

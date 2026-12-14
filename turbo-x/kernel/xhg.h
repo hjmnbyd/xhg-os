@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 4
-#define XHG_VERSION_STRING "XHG Turbo X V0.4"
+#define XHG_VERSION_MINOR 5
+#define XHG_VERSION_STRING "XHG Turbo X V0.5"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -78,6 +78,8 @@ u64  kmalloc_used(void);
 /* vm.c */
 void vm_init(void);
 i32  vm_map_region(u64 virt, u64 phys, u64 pages, u32 flags);
+u64  vm_get_cr3(void);
+void vm_print_status(void);
 
 /* proc.c */
 enum xhg_task_state {

@@ -7,7 +7,9 @@ void shell_run_line(const char *line)
         return;
 
     if (xhg_strcmp(line, "help") == 0) {
-        console_puts("Commands: help, version, ls, exit\n");
+        console_puts("Commands: help, version, ls, pginfo, exit\n");
+    } else if (xhg_strcmp(line, "pginfo") == 0) {
+        vm_print_status();
     } else if (xhg_strcmp(line, "version") == 0) {
         console_puts(XHG_VERSION_STRING);
         console_puts("\n");

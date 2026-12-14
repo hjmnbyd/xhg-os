@@ -1,4 +1,5 @@
-/* IDT skeleton and exception report path. */
+/* IDT skeleton and exception report path.
+ * V0.5: gates for vectors 0-20 are registered to the isr_* thunks in isr.S. */
 #include "xhg.h"
 
 struct idt_entry {
@@ -12,6 +13,29 @@ struct idt_entry {
 };
 
 static struct idt_entry idt[256];
+
+/* Per-vector thunks generated in isr.S. */
+extern void isr_0(void);
+extern void isr_1(void);
+extern void isr_2(void);
+extern void isr_3(void);
+extern void isr_4(void);
+extern void isr_5(void);
+extern void isr_6(void);
+extern void isr_7(void);
+extern void isr_8(void);
+extern void isr_9(void);
+extern void isr_10(void);
+extern void isr_11(void);
+extern void isr_12(void);
+extern void isr_13(void);
+extern void isr_14(void);
+extern void isr_15(void);
+extern void isr_16(void);
+extern void isr_17(void);
+extern void isr_18(void);
+extern void isr_19(void);
+extern void isr_20(void);
 
 void idt_set_gate(u32 vector, void *handler, u8 dpl)
 {
@@ -36,6 +60,29 @@ void idt_init(void)
         idt[i].offset_high = 0;
         idt[i].reserved = 0;
     }
+
+    /* Exception gates: kernel DPL 0. */
+    idt_set_gate(0,  isr_0,  0);
+    idt_set_gate(1,  isr_1,  0);
+    idt_set_gate(2,  isr_2,  0);
+    idt_set_gate(3,  isr_3,  0);
+    idt_set_gate(4,  isr_4,  0);
+    idt_set_gate(5,  isr_5,  0);
+    idt_set_gate(6,  isr_6,  0);
+    idt_set_gate(7,  isr_7,  0);
+    idt_set_gate(8,  isr_8,  0);
+    idt_set_gate(9,  isr_9,  0);
+    idt_set_gate(10, isr_10, 0);
+    idt_set_gate(11, isr_11, 0);
+    idt_set_gate(12, isr_12, 0);
+    idt_set_gate(13, isr_13, 0);
+    idt_set_gate(14, isr_14, 0);
+    idt_set_gate(15, isr_15, 0);
+    idt_set_gate(16, isr_16, 0);
+    idt_set_gate(17, isr_17, 0);
+    idt_set_gate(18, isr_18, 0);
+    idt_set_gate(19, isr_19, 0);
+    idt_set_gate(20, isr_20, 0);
 
     struct { u16 limit; u64 base; } __attribute__((packed)) idtr;
     idtr.limit = (u16)sizeof(idt) - 1;
@@ -78,4 +125,8 @@ void xhg_exception_handler(struct xhg_frame *frame)
             console_putc(tmp[--n]);
     }
     console_puts("\n");
+
+    /* Fatal exception: halt instead of returning into a faulting context. */
+    for (;;)
+        asm volatile("hlt");
 }
