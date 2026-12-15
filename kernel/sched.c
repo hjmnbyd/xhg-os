@@ -557,6 +557,88 @@ static u64 do_sched_tick(int core, u64 rsp) {
     ts_audit();                  /* v1.89.34 [ts]：任务表哨兵，抓 rsp 账本变坏 */
     if (core == 0 && (sys_ticks & 31) == 0)
         proc_kn_audit();         /* v1.89.54 [kn]：内核栈底金丝雀抽查 */
+    /* v1.89.68 [txt] 内核文本金丝雀：r18967tx r1 实锤内核代码页运行期被
+     * 改写——elf_load_disk_sl+0x2db 处一条合法 `mov $0x200000,%edi` 触发
+     * #UD（v=06），即取指到的字节已不是链像原文。每 32 tick 对两页高危
+     * 文本（0x4003000=elf_load_disk_sl 区、0x4004000=gfx_blit 区）求 64 位
+     * 累加和，与首见基线比对，漂移即打 [txt] 现行（旧值/新值）。纯观察；
+     * 若内核日后引入运行期改文本的合法补丁点，须在此登记豁免。 */
+    /* v1.89.70 [txt2] rodata 金丝雀：r18969a 宿主侧 floodregs 15 帧全钉
+     * probe_puts.loop 且 RDI=0x4027c32（rodata "[fx] t=" 槽位），洪流内容
+     * " %" 节律在内核镜像与盘镜像均无源区=运行期污染内存被无限打印——
+     * rodata 野写高度实锤。金丝雀扩第三页 0x4027000（rodata，含 [fx]
+     * 字面量区 0x4027c00-0x4027c95），同拍同法比对；rodata 无合法运行期
+     * 改写点，漂移即野写现行。 */
+    /* v1.89.73 [txt3] 代码页第四钉：r18972b 六轮终判——v1.89.72 下崩/冻
+     * 绝迹（6/6 存活）但风暴仍 2 次/轮，洪流串 pdI% R 与 cr2
+     * 0xbb89eb79e7eed236 跨版本逐位不变且全静态镜像零命中；验尸入口
+     * 采样 .text 两页+rodata 页全数=基线——污染页不在金丝雀覆盖内。
+     * probe_puts(0x40055cc) 所在页 0x4005000（兼 pf_stub/timer_stub/
+     * start_task，无合法运行期改写点）为头号嫌疑：代码被野写改打印
+     * 指针即可解释「字面量页干净照样打洪流」。金丝雀扩第四页，
+     * 漂移即 probe_puts 代码页野写定案。 */
+    if (core == 0 && (sys_ticks & 31) == 0) {
+        static u64 txt_o[4];
+        static u8  txt_seen;
+        volatile u64 *tp0 = (volatile u64 *)0x4003000UL;
+        volatile u64 *tp1 = (volatile u64 *)0x4004000UL;
+        volatile u64 *tp2 = (volatile u64 *)0x4027000UL;
+        volatile u64 *tp3 = (volatile u64 *)0x4005000UL;
+        u64 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (int k = 0; k < 512; k++) { s0 += tp0[k]; s1 += tp1[k]; s2 += tp2[k]; s3 += tp3[k]; }
+        if (!txt_seen) {
+            txt_seen = 1; txt_o[0] = s0; txt_o[1] = s1; txt_o[2] = s2; txt_o[3] = s3;
+            serial_puts("[txt] b0="); serial_puthex64(s0);
+            serial_puts(" b1="); serial_puthex64(s1);
+            serial_puts(" b2="); serial_puthex64(s2);
+            serial_puts(" b3="); serial_puthex64(s3);
+            serial_puts("\n");
+        } else if (s0 != txt_o[0] || s1 != txt_o[1] || s2 != txt_o[2] || s3 != txt_o[3]) {
+            if (s0 != txt_o[0]) {
+                serial_puts("[txt] t="); serial_putint((int)sys_ticks);
+                serial_puts(" p=4003000 o="); serial_puthex64(txt_o[0]);
+                serial_puts(" n="); serial_puthex64(s0);
+                serial_puts("\n");
+            }
+            if (s1 != txt_o[1]) {
+                serial_puts("[txt] t="); serial_putint((int)sys_ticks);
+                serial_puts(" p=4004000 o="); serial_puthex64(txt_o[1]);
+                serial_puts(" n="); serial_puthex64(s1);
+                serial_puts("\n");
+            }
+            if (s2 != txt_o[2]) {
+                serial_puts("[txt] t="); serial_putint((int)sys_ticks);
+                serial_puts(" p=4027000 o="); serial_puthex64(txt_o[2]);
+                serial_puts(" n="); serial_puthex64(s2);
+                serial_puts("\n");
+            }
+            if (s3 != txt_o[3]) {
+                serial_puts("[txt] t="); serial_putint((int)sys_ticks);
+                serial_puts(" p=4005000 o="); serial_puthex64(txt_o[3]);
+                serial_puts(" n="); serial_puthex64(s3);
+                serial_puts("\n");
+            }
+            txt_o[0] = s0; txt_o[1] = s1; txt_o[2] = s2; txt_o[3] = s3;
+        }
+    }
+    /* v1.89.68 [tc] 任务核绑定审计：用户任务创建即绑 BSP（sched.c
+     * spawn/add 进程两处 core=0），全表唯一合法 core=1 槽=1 号心跳。
+     * r18967tx 判读「AP 核跑用户任务 gfx_blit」的唯一账面通路=
+     * tasks[i].core 被野写翻转。每 32 tick 全表扫槽位≥2 且 core!=0
+     * 的现行，打槽号/核号/任务名。纯观察。 */
+    if (core == 0 && (sys_ticks & 31) == 16) {
+        static u8 tc_n;
+        for (int i = 2; i < MAX_TASKS; i++) {
+            if (tasks[i].rsp && tasks[i].core != 0 && tc_n < 12) {
+                tc_n++;
+                serial_puts("[tc] i="); serial_putint(i);
+                serial_puts(" c="); serial_putint((int)tasks[i].core);
+                serial_puts(" n="); puts_sane(tasks[i].name);
+                serial_puts(" t="); serial_putint((int)sys_ticks);
+                serial_puts("\n");
+            }
+        }
+    }
     /* v1.89.45 [dt] dead 账本变迁审计：每 tick 全表对账 0→1 变迁，
      * 打槽号/两核当前任务/阻塞态/任务名。与 [dm] 写入留痕对账——
      * 变迁无对应 [dm] 即野写（r0061 判读⑦a：黑标记写入者追捕）。 */

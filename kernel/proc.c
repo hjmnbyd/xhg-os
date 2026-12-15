@@ -203,6 +203,29 @@ void probe_xdump(u64 rip, u64 cr2) {
 void proc_autopsy(void) {
     g_in_autopsy = 1;   /* v1.89.63：再入闸落闸（F 拍后抬闸） */
     probe_putc('D');    /* v1.89.61：入口拍（D 有 E 无=劫持在首组打印链内） */
+    /* v1.89.71：验尸入口金丝雀即时采样——r18970a 判读实锤洪流=验尸
+     * 首句 probe_puts("[fx] t=") 吃进被污染字面量（D 后 E 永缺，洪流=
+     * 纯 7 字节周期 "=[T%sru"，内核/盘镜像均无源区）。定时金丝雀在
+     * 风暴时随 BSP 钉死停摆，污染瞬间永远落在盲窗；改在验尸进场时
+     * 同步采三页 64 位和直打进验尸流，直接回答「验尸进场时文本/
+     * rodata 是否已被污染、污染在哪页」。和值高低各半打十进制。 */
+    {
+        volatile u64 *tp0 = (volatile u64 *)0x4003000UL;
+        volatile u64 *tp1 = (volatile u64 *)0x4004000UL;
+        volatile u64 *tp2 = (volatile u64 *)0x4027000UL;
+        volatile u64 *tp3 = (volatile u64 *)0x4005000UL; /* v1.89.73：probe_puts 代码页 */
+        u64 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (int k = 0; k < 512; k++) { s0 += tp0[k]; s1 += tp1[k]; s2 += tp2[k]; s3 += tp3[k]; }
+        probe_puts("[fx] txt=");
+        probe_putint((int)(s0 >> 32)); probe_putc('/'); probe_putint((int)s0);
+        probe_putc('|');
+        probe_putint((int)(s1 >> 32)); probe_putc('/'); probe_putint((int)s1);
+        probe_putc('|');
+        probe_putint((int)(s2 >> 32)); probe_putc('/'); probe_putint((int)s2);
+        probe_putc('|');
+        probe_putint((int)(s3 >> 32)); probe_putc('/'); probe_putint((int)s3);
+        probe_putc('\n');
+    }
     /* v1.89.62：首组打印直写化——r18961a r3 劫持点在 serial 链内
      * （D 后 E 前），serial_putint 的 buf[12] 与整链 call 压栈都是
      * 风暴上下文的栈接触点；改走 probe_puts/probe_putint（静态缓冲，
