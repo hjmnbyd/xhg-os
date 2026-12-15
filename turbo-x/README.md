@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V0.8 — tick 驱动抢占式调度**
+**版本：V0.9 — BIOS 引导扇区 + QEMU TCG 启动回归**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.8 在 V0.7 的 PIT 滴答之上落地抢占式调度：IRQ0 每拍递减当前任务的时间片，到期后在中断帧内切换到下一个 READY 任务；协作式 yield/block/exit 与抢占式切换统一使用同一套全帧上下文。`spin` 命令创建一个不让出 CPU 的演示任务，由 tick 抢占。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.9 补上 BIOS 第一阶段引导扇区，把内核组装成可启动镜像，并在 QEMU TCG 下完成真实启动回归：引导扇区 INT 13h 读盘、建恒等页表进长模式、拷贝内核到 0x4000000，内核打印横幅、激活分页与 W^X、进入 shell，IRQ0 约 100 Hz 持续投递且零异常。V0.8 的 tick 驱动抢占式调度保持不变。
 
 ## 设计边界
 
@@ -15,6 +15,8 @@ XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.8 �
 
 ```text
 turbo-x/
+├── boot/
+│   └── boot.S        # BIOS 第一阶段引导扇区：读盘、建页表、进长模式、拷内核
 ├── kernel/
 │   ├── entry.S       # 64 位入口：设置栈并跳转 kmain
 │   ├── main.c        # 内核初始化顺序与空闲循环
@@ -47,7 +49,16 @@ cd turbo-x
 ./build.sh
 ```
 
-产物位于 `build/kernel.elf` 和 `build/kernel.bin`。构建使用 `-m64 -ffreestanding -nostdlib`，不链接用户态 C 库。
+产物位于 `build/kernel.elf`、`build/kernel.bin`、`build/boot.bin` 和 `build/floppy.img`（1.44 MB 可启动镜像）。构建使用 `-m64 -ffreestanding -nostdlib`，不链接用户态 C 库。
+
+QEMU TCG 启动回归（无 KVM，软件模拟）：
+
+```sh
+qemu-system-x86_64 -cpu core2duo -m 128M -no-reboot -boot order=c \
+  -drive format=raw,file=build/floppy.img -serial file:boot.log
+```
+
+镜像按 IDE 硬盘启动（SeaBIOS 软盘 AH=42h 会返回 0x0E），串口输出内核横幅与 shell，`-d int` 可核对零异常。
 
 ## XHG64 原生调用约定
 
@@ -82,6 +93,8 @@ cd turbo-x
 
 ## 当前状态
 
-V0.8 落地 tick 驱动抢占式调度：PIT 约 100 Hz 触发 IRQ0，`irq_tick_handler` 递减当前任务时间片（10 拍，约 100 ms），到期在中断帧内切换到下一个 READY 任务；协作式 yield/block/exit 与抢占式切换共用全帧上下文。`tasks` 查看任务状态与剩余时间片，`spawn` 创建协作 worker，`spin` 创建不让出 CPU 的演示任务验证抢占。
+V0.9 补齐 BIOS 引导扇区与可启动镜像，QEMU TCG 下真实启动回归通过：引导扇区 INT 13h AH=42h 读 kernel.bin 到 0x8000，建恒等 2MB 大页页表，开 PAE/LME/PG 进长模式，拷内核到 0x4000000 并跳转；内核打印横幅、激活分页与 W^X、进入 shell，IRQ0 约 100 Hz 持续投递且零异常。
 
-尚未落地的能力包括：ELF 段装载、ring-3 用户栈、独立磁盘镜像组装和 QEMU TCG 启动回归（turbo-x 尚无引导扇区）。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
+V0.8 的 tick 驱动抢占式调度保持不变：PIT 约 100 Hz 触发 IRQ0，`irq_tick_handler` 递减当前任务时间片（10 拍，约 100 ms），到期在中断帧内切换到下一个 READY 任务；协作式 yield/block/exit 与抢占式切换共用全帧上下文。`tasks` 查看任务状态与剩余时间片，`spawn` 创建协作 worker，`spin` 创建不让出 CPU 的演示任务验证抢占。
+
+尚未落地的能力包括：ELF 段装载、ring-3 用户栈、独立磁盘镜像的文件系统布局（当前镜像仅含引导扇区+内核）。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。

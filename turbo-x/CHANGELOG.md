@@ -1,5 +1,36 @@
 # XHG Turbo X 更新记录
 
+## V0.9 — 2026-12-15
+
+### BIOS 引导扇区 + 可启动镜像 + QEMU TCG 启动回归
+
+V0.3–V0.8 一直只过编译、从未真正启动；本版补上引导链并在 QEMU TCG 下完成真实启动回归。
+
+- **新增 `boot/boot.S`**：512 字节 BIOS 第一阶段引导扇区。
+  - INT 13h AH=42h 把 kernel.bin 从 LBA 1 读到 0x0000:0x8000（沿用旧项目 v1.89.37 在 QEMU TCG 验证过的读盘写法）。
+  - 建恒等映射页表（PML4@0x1000 / PDPT@0x2000 / PD@0x3000，64 个 2MB 大页覆盖 0–128MB），开 PAE、EFER.LME、CR0.PG|PE 进长模式，远跳 0x08:long_mode。
+  - 长模式下把内核从 0x8000 拷到链接地址 0x4000000，跳转 entry64_c。
+  - 读盘失败时把 AH 错误码以十六进制打到 VGA。
+- **`build.sh`**：新增 nasm 汇编 boot.bin，用 dd 把引导扇区和 kernel.bin 组装成 1.44MB `floppy.img`；保留 BSS 红线检查。
+- **`console.c`**：新增 COM1（0x3F8）串口镜像，`console_putc` 同时写 VGA 和串口，便于 QEMU `-serial file:` 抓启动日志。
+- **`gdt.c` 修复三处导致中断投递 #GP 的问题**：
+  - GDT 描述符结构体改为 8 字节（原 16 字节带 base_upper/reserved，CPU 按 8 字节步进索引时整体错位，selector 0x08/0x10 读到错误描述符）。
+  - 64 位代码段 flags 用 0x0A（G=1,L=1 → 0xAF），原 0x0C/0x08 会被当成 32/16 位代码段，中断门目标校验失败。
+  - `gdt_init` 显式加载 SS=0x10（boot 阶段 SS=0，中断压栈需要有效数据段）。
+- **`timer.c`**：`timer_init` 增加 PIC 重映射（master 0x20–0x27、slave 0x28–0x2F），让 IRQ0 正确到达向量 0x20；清理未使用的 `inb`。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告（`-Wall -Wextra` 亦无告警），产物 ELF64 x86-64，BSS 红线通过；`build/` 不进 Git。
+- QEMU TCG（core2duo、128M、无 KVM）启动 12 秒：引导扇区读盘、进长模式、内核打印 V0.9 横幅、分页/W^X 激活、进入 shell；`-d int` 统计 1172 次 IRQ0（约 100Hz）投递，零 `check_exception`、零 #GP/#DF。
+- 镜像按 IDE 硬盘启动（SeaBIOS 软盘 AH=42h 返回 0x0E，故用 `-drive format=raw` 而非 `-if=floppy`）。
+
+### 尚未完成
+
+- ELF64 段装载、ring-3 用户栈。
+- 独立磁盘镜像的文件系统布局（当前镜像仅含引导扇区 + 内核，尚未挂 MFS）。
+- 抢占式调度在真实 tick 下的任务切换回归（本版验证 IRQ0 投递与零异常，未单独跑 spin 任务切换）。
+
 ## V0.8 — 2026-12-15
 
 ### tick 驱动抢占式调度

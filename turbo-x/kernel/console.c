@@ -1,6 +1,7 @@
-/* XHG Turbo X — early VGA text console.
+/* XHG Turbo X — early VGA text console + COM1 serial mirror.
  * The bootloader/long-mode environment maps the standard VGA text buffer at
- * 0xB8000. This module only owns kernel-side text output for the early skeleton.
+ * 0xB8000. V0.9 mirrors every character to COM1 (0x3F8) so QEMU -serial can
+ * capture the boot log for regression.
  */
 #include "xhg.h"
 
@@ -9,9 +10,43 @@
 #define VGA_ROWS   25
 #define VGA_CELLS  (VGA_COLS * VGA_ROWS)
 
+#define COM1_PORT 0x3F8
+#define COM1_LSR  0x3FD
+
 static int  cur_row;
 static int  cur_col;
 static u8   cur_color = 0x0F; /* light gray on black */
+
+static void outb(u16 port, u8 val)
+{
+    asm volatile("outb %0, %1" :: "a"(val), "d"(port));
+}
+
+static u8 inb(u16 port)
+{
+    u8 r;
+    asm volatile("inb %1, %0" : "=a"(r) : "d"(port));
+    return r;
+}
+
+/* 115200 8N1 on COM1; QEMU default serial accepts this without setup. */
+static void serial_init(void)
+{
+    outb(COM1_PORT + 1, 0x00);   /* disable interrupts */
+    outb(COM1_PORT + 3, 0x80);   /* DLAB */
+    outb(COM1_PORT, 0x0C);       /* divisor low: 115200 (115200/115200) */
+    outb(COM1_PORT + 1, 0x00);   /* divisor high */
+    outb(COM1_PORT + 3, 0x03);   /* 8N1, DLAB off */
+    outb(COM1_PORT + 2, 0xC7);   /* FIFO enable */
+    outb(COM1_PORT + 4, 0x0B);   /* DTR/RTS, OUT2 */
+}
+
+static void serial_putc(char c)
+{
+    while (!(inb(COM1_LSR) & 0x20))
+        ;
+    outb(COM1_PORT, (u8)c);
+}
 
 static void put_cell(int row, int col, char c, u8 color)
 {
@@ -26,6 +61,7 @@ static void clear_row(int row)
 
 void console_init(void)
 {
+    serial_init();
     cur_row = 0;
     cur_col = 0;
     for (int i = 0; i < VGA_CELLS; i++)
@@ -44,6 +80,7 @@ static void scroll_up(void)
 
 void console_putc(char c)
 {
+    serial_putc(c);
     if (c == '\n') {
         cur_col = 0;
         cur_row++;

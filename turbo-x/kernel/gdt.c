@@ -3,6 +3,8 @@
  */
 #include "xhg.h"
 
+/* 硬件 GDT 描述符在长模式下仍是 8 字节（代码/数据段 base 仅 32 位）。
+ * 不能加 base_upper/reserved，否则 CPU 按 8 字节步进索引会整体错位。 */
 struct gdt_entry {
     u16 limit_low;
     u16 base_low;
@@ -10,8 +12,6 @@ struct gdt_entry {
     u8  access;
     u8  flags_limit;
     u8  base_high;
-    u32 base_upper;
-    u32 reserved;
 };
 
 struct tss_block {
@@ -35,10 +35,9 @@ static void gdt_set_entry(u32 idx, u32 access, u32 flags)
     gdt[idx].base_low = 0;
     gdt[idx].base_mid = 0;
     gdt[idx].access = (u8)access;
-    gdt[idx].flags_limit = (u8)(flags | 0x0F);
+    /* flags 是高半字节（G/D/L/AVL），必须左移 4 位，低半字节放 limit 高 4 位。 */
+    gdt[idx].flags_limit = (u8)((flags << 4) | 0x0F);
     gdt[idx].base_high = 0;
-    gdt[idx].base_upper = 0;
-    gdt[idx].reserved = 0;
 }
 
 void gdt_init(void)
@@ -46,10 +45,12 @@ void gdt_init(void)
     for (u32 i = 0; i < 8; i++)
         gdt_set_entry(i, 0, 0);
 
-    /* Null descriptor, kernel code, kernel data, user code, user data, TSS. */
-    gdt_set_entry(1, 0x9A, 0x0C);
+    /* Null descriptor, kernel code, kernel data, user code, user data, TSS.
+     * 64-bit code segments need G=1,L=1 (flags 0x0A -> 0xAF), not D=1;
+     * a 16-bit code target makes the CPU reject the interrupt gate (#GP e=0008). */
+    gdt_set_entry(1, 0x9A, 0x0A);
     gdt_set_entry(2, 0x92, 0x0C);
-    gdt_set_entry(3, 0xFA, 0x0C);
+    gdt_set_entry(3, 0xFA, 0x0A);
     gdt_set_entry(4, 0xF2, 0x0C);
 
     tss.rsp0 = 0x4504000;
@@ -66,4 +67,5 @@ void gdt_init(void)
     asm volatile("mov %0, %%es" :: "r"(selector));
     asm volatile("mov %0, %%fs" :: "r"(selector));
     asm volatile("mov %0, %%gs" :: "r"(selector));
+    asm volatile("mov %0, %%ss" :: "r"(selector));
 }

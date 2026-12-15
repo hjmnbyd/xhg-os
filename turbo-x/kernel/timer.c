@@ -16,15 +16,20 @@ static void outb(u16 port, u8 val)
     asm volatile("outb %0, %1" :: "a"(val), "d"(port));
 }
 
-static u8 inb(u16 port)
-{
-    u8 r;
-    asm volatile("inb %1, %0" : "=a"(r) : "d"(port));
-    return r;
-}
-
 void timer_init(void)
 {
+    /* Remap the PIC so IRQ0..IRQ7 land on vectors 0x20..0x27 (and slave
+     * 0x28..0x2F). Without this, BIOS default maps IRQ0 to vector 0x08, which
+     * is the #DF exception gate, and the IRQ0 gate at vector 32 never fires. */
+    outb(0x20, 0x11);  /* ICW1 master: init, edge, cascade */
+    outb(0x21, 0x20);  /* ICW2 master vector base 0x20 */
+    outb(0x21, 0x04);  /* ICW3 master: slave on IRQ2 */
+    outb(0x21, 0x01);  /* ICW4: 8086 mode */
+    outb(0xA0, 0x11);  /* ICW1 slave */
+    outb(0xA1, 0x28);  /* ICW2 slave vector base 0x28 */
+    outb(0xA1, 0x02);  /* ICW3 slave: cascade to master IRQ2 */
+    outb(0xA1, 0x01);  /* ICW4: 8086 mode */
+
     /* PIT input clock 1193182 Hz; divisor for 100 Hz. */
     u16 div = (u16)(1193182 / 100);
 
@@ -33,10 +38,8 @@ void timer_init(void)
     outb(PIT_CH0, (u8)(div & 0xFF));
     outb(PIT_CH0, (u8)(div >> 8));
 
-    /* Unmask IRQ0 (bit 0) on the master PIC. */
-    u8 mask = inb(PIC_MASTER_DATA);
-    mask &= (u8)~0x01;
-    outb(PIC_MASTER_DATA, mask);
+    /* Unmask IRQ0 (bit 0) on the master PIC; mask everything else. */
+    outb(PIC_MASTER_DATA, 0xFE);
 
     /* Enable interrupts so IRQ0 fires. */
     asm volatile("sti");

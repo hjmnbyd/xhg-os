@@ -1,5 +1,5 @@
 #!/bin/sh
-# XHG Turbo X V0.3 freestanding 64-bit kernel build.
+# XHG Turbo X V0.9 freestanding 64-bit kernel build + bootable floppy image.
 set -eu
 cd "$(dirname "$0")"
 
@@ -7,22 +7,25 @@ CC=${CC:-gcc}
 CFLAGS="-m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -nostdlib -Os -Wall -mno-mmx -mno-sse -mno-sse2 -mno-sse3 -mno-red-zone -ffunction-sections -fdata-sections"
 
 mkdir -p build
-rm -f build/*.o build/*.elf build/*.bin
+rm -f build/*.o build/*.elf build/*.bin build/*.img
 
-echo "[1/5] Assembling 64-bit entry..."
+echo "[1/6] Assembling BIOS boot sector..."
+nasm -f bin boot/boot.S -o build/boot.bin
+
+echo "[2/6] Assembling 64-bit entry..."
 "$CC" $CFLAGS -c kernel/entry.S -o build/entry.o
 
-echo "[2/5] Assembling interrupt frame stub and context switch..."
+echo "[3/6] Assembling interrupt frame stub and context switch..."
 "$CC" $CFLAGS -c kernel/isr.S -o build/isr.o
 "$CC" $CFLAGS -c kernel/switch.S -o build/switch.o
 
-echo "[3/5] Compiling kernel C sources..."
+echo "[4/6] Compiling kernel C sources..."
 for f in kernel/*.c; do
     base=$(basename "$f" .c)
     "$CC" $CFLAGS -c "$f" -o "build/$base.o"
 done
 
-echo "[4/5] Linking kernel..."
+echo "[5/6] Linking kernel..."
 ld -T kernel/link.ld --gc-sections \
    --undefined=xhg_syscall \
    --undefined=elf_load \
@@ -33,7 +36,11 @@ ld -T kernel/link.ld --gc-sections \
    -o build/kernel.elf build/*.o
 objcopy -O binary build/kernel.elf build/kernel.bin
 
-echo "[5/5] Checking image and BSS..."
+echo "[6/6] Assembling bootable floppy image (1.44 MB)..."
+dd if=build/boot.bin of=build/floppy.img bs=512 count=1 conv=notrunc 2>/dev/null
+dd if=build/kernel.bin of=build/floppy.img bs=512 seek=1 conv=notrunc 2>/dev/null
+truncate -s 1474560 build/floppy.img
+
 KBYTES=$(wc -c < build/kernel.bin)
 BEND=$(nm build/kernel.elf | awk '$3=="__bss_end" {print $1}')
 if [ -z "$BEND" ]; then
@@ -47,6 +54,8 @@ if [ "$BEND" -gt $((0x4500000)) ]; then
     exit 1
 fi
 
+echo "boot.bin: $(wc -c < build/boot.bin) bytes"
 echo "kernel.bin: $KBYTES bytes"
 echo "__bss_end: $BEND"
-echo "Build complete: turbo-x/build/kernel.elf and turbo-x/build/kernel.bin"
+echo "floppy.img: $(wc -c < build/floppy.img) bytes"
+echo "Build complete: turbo-x/build/kernel.elf, kernel.bin, floppy.img"
