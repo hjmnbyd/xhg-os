@@ -1,17 +1,18 @@
-/* Process table, round-robin scheduler and cooperative context switch.
+/* Process table, round-robin scheduler and context switch.
  *
- * V0.6 replaces the V0.4 yield skeleton with a real stack switch:
- *   - task_create allocates a kernel stack and builds an initial frame;
- *   - task_schedule picks the next READY task and calls xhg_switch;
- *   - task_wait blocks on a channel, task_wake resumes matching waiters;
- *   - task_exit marks the task EXITED and schedules the next one.
+ * V0.6: real stack switch for cooperative yield/block/exit.
+ * V0.8: unified full-frame context (xhg_switch_full) and tick-driven
+ *       preemption. The PIT IRQ0 handler calls irq_tick_handler, which
+ *       decrements the current task's quantum and switches when it expires.
  *
- * This is cooperative scheduling: tasks yield, block or exit explicitly.
- * Preemptive tick-driven scheduling arrives with the timer milestone.
+ * Both cooperative and preemptive switches save the same interrupt frame
+ * layout (r15..rax, vector, error, rip, rflags, cs, ss), so an IRQ epilogue
+ * can resume a task saved by either path.
  */
 #include "xhg.h"
 
 #define TASK_STACK_SIZE 4096
+#define XHG_QUANTUM     10   /* ticks per slice at ~100 Hz = ~100 ms */
 
 static struct xhg_task tasks[XHG_MAX_TASKS];
 static i32 current;
@@ -35,6 +36,7 @@ void tasks_init(void)
         tasks[i].state = XHG_TASK_EXITED;
         tasks[i].wait_channel = 0;
         tasks[i].exit_code = 0;
+        tasks[i].quantum = XHG_QUANTUM;
         xhg_strncpy(tasks[i].name, "task", sizeof(tasks[i].name));
     }
 
@@ -49,18 +51,26 @@ i32 task_current_pid(void)
     return (i32)tasks[current].pid;
 }
 
-/* Pick the next READY task round-robin; fall back to idle (task 0). */
-static void task_schedule(void)
+/* Pick the next READY task round-robin from current; return current if none. */
+static i32 pick_next_ready(void)
 {
     i32 next = current;
     for (u32 i = 0; i < XHG_MAX_TASKS; i++) {
         next = (next + 1) % XHG_MAX_TASKS;
         if (tasks[next].state == XHG_TASK_READY)
-            break;
+            return next;
     }
+    return current;
+}
 
+/* Cooperative schedule: pick the next READY task and switch via full frame. */
+static void task_schedule(void)
+{
+    i32 next = pick_next_ready();
+
+    /* No runnable task: fall back to idle (task 0). */
     if (tasks[next].state != XHG_TASK_READY)
-        next = 0; /* no runnable task: idle */
+        next = 0;
 
     if (next == current)
         return;
@@ -68,7 +78,8 @@ static void task_schedule(void)
     i32 old = current;
     current = next;
     tasks[next].state = XHG_TASK_RUNNING;
-    xhg_switch(&tasks[old].rsp, tasks[next].rsp);
+    tasks[next].quantum = XHG_QUANTUM;
+    xhg_switch_full(&tasks[old].rsp, tasks[next].rsp);
 }
 
 u32 task_yield(void)
@@ -93,19 +104,23 @@ i32 task_create(const char *name, void (*entry)(void))
         tasks[i].entry = entry;
         tasks[i].wait_channel = 0;
         tasks[i].exit_code = 0;
+        tasks[i].quantum = XHG_QUANTUM;
         tasks[i].state = XHG_TASK_READY;
         xhg_strncpy(tasks[i].name, name, sizeof(tasks[i].name));
 
-        /* Build the initial frame: after xhg_switch pops r15..rbx, ret jumps
-         * to task_trampoline. Layout low -> high: r15,r14,r13,r12,rbp,rbx,ret. */
+        /* Build the initial full interrupt frame. After xhg_switch_full or the
+         * IRQ epilogue pops r15..rax and skips vector/error, iretq jumps to
+         * task_trampoline with kernel cs/ss and IF set.
+         * Layout low -> high: r15..rax, vector, error, rip, rflags, cs, ss. */
         u64 *top = (u64 *)((u64)stack + TASK_STACK_SIZE);
-        *(--top) = (u64)task_trampoline;
-        *(--top) = 0; /* rbx */
-        *(--top) = 0; /* rbp */
-        *(--top) = 0; /* r12 */
-        *(--top) = 0; /* r13 */
-        *(--top) = 0; /* r14 */
-        *(--top) = 0; /* r15 */
+        *(--top) = 0x10;                 /* ss */
+        *(--top) = 0x08;                 /* cs */
+        *(--top) = 0x202;                /* rflags: IF set */
+        *(--top) = (u64)task_trampoline; /* rip */
+        *(--top) = 0;                    /* error */
+        *(--top) = 0;                    /* vector */
+        for (u32 r = 0; r < 15; r++)
+            *(--top) = 0;                /* r15..rax */
         tasks[i].rsp = (u64)top;
         return (i32)tasks[i].pid;
     }
@@ -141,6 +156,44 @@ i32 task_wake(u64 channel)
     return n;
 }
 
+/* Tick-driven preemption. Called from the IRQ0 common with the saved frame
+ * pointer. Decrements the current task's quantum; on expiry saves the frame
+ * and returns the next task's frame pointer for the IRQ epilogue to switch to.
+ * Returns 0 to stay on the current task. */
+u64 task_preempt(struct xhg_frame *frame)
+{
+    if (tasks[current].state != XHG_TASK_RUNNING)
+        return 0;
+
+    if (tasks[current].quantum > 0) {
+        tasks[current].quantum--;
+        return 0;
+    }
+
+    /* Quantum expired: save the IRQ frame and pick the next READY task. */
+    tasks[current].rsp = (u64)frame;
+    tasks[current].state = XHG_TASK_READY;
+
+    i32 next = pick_next_ready();
+    if (next == current) {
+        tasks[current].state = XHG_TASK_RUNNING;
+        tasks[current].quantum = XHG_QUANTUM;
+        return 0;
+    }
+
+    current = next;
+    tasks[next].state = XHG_TASK_RUNNING;
+    tasks[next].quantum = XHG_QUANTUM;
+    return tasks[next].rsp;
+}
+
+/* IRQ0 entry: count the tick, acknowledge the PIC, then preempt if due. */
+u64 irq_tick_handler(struct xhg_frame *frame)
+{
+    timer_tick();
+    return task_preempt(frame);
+}
+
 static const char *state_name(i32 state)
 {
     switch (state) {
@@ -172,6 +225,19 @@ void task_list(void)
         console_puts(tasks[i].name);
         console_puts(" state=");
         console_puts(state_name(tasks[i].state));
+        console_puts(" quantum=");
+        v = tasks[i].quantum;
+        n = 0;
+        if (v == 0) {
+            console_putc('0');
+        } else {
+            while (v) {
+                tmp[n++] = (char)('0' + v % 10);
+                v /= 10;
+            }
+            while (n > 0)
+                console_putc(tmp[--n]);
+        }
         console_puts("\n");
     }
 }

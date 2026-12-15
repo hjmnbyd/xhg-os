@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V0.7 — PIT 定时器与 IRQ0 滴答**
+**版本：V0.8 — tick 驱动抢占式调度**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.7 在 V0.6 真实上下文切换之上接入 PIT 定时器：通道 0 约 100 Hz 触发 IRQ0，`timer_tick` 递增 `xhg_ticks`，`ticks` 命令可查看；这是抢占式调度的计时基础。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.8 在 V0.7 的 PIT 滴答之上落地抢占式调度：IRQ0 每拍递减当前任务的时间片，到期后在中断帧内切换到下一个 READY 任务；协作式 yield/block/exit 与抢占式切换统一使用同一套全帧上下文。`spin` 命令创建一个不让出 CPU 的演示任务，由 tick 抢占。
 
 ## 设计边界
 
@@ -23,10 +23,10 @@ turbo-x/
 │   ├── gdt.c         # GDT 与 TSS 骨架
 │   ├── idt.c         # IDT 表与异常报告路径
 │   ├── isr.S         # 完整 64 位寄存器异常帧汇编
-│   ├── switch.S     # 上下文切换（保存/恢复 callee-saved 寄存器并换栈）
+│   ├── switch.S     # 全帧上下文切换（保存完整中断帧并 iretq 恢复）
 │   ├── mm.c          # 静态 bump 内核堆
 │   ├── vm.c          # 真实页表激活与 W^X 拆分
-│   ├── proc.c        # 进程表、轮询调度、上下文切换与等待唤醒
+│   ├── proc.c        # 进程表、轮询调度、抢占式切换与等待唤醒
 │   ├── timer.c       # PIT 通道 0 与 IRQ0 滴答
 │   ├── mfs.c         # 内存文件系统
 │   ├── vfs.c         # 文件描述符与 VFS 包装
@@ -82,6 +82,6 @@ cd turbo-x
 
 ## 当前状态
 
-V0.7 已接入 PIT 定时器：通道 0 约 100 Hz 触发 IRQ0，`timer_tick` 递增 `xhg_ticks`，`ticks` 命令查看当前滴答数。V0.6 的真实上下文切换、轮询调度与等待唤醒保持可用，`tasks` 查看任务状态，`spawn` 创建演示 worker 验证切换路径。
+V0.8 落地 tick 驱动抢占式调度：PIT 约 100 Hz 触发 IRQ0，`irq_tick_handler` 递减当前任务时间片（10 拍，约 100 ms），到期在中断帧内切换到下一个 READY 任务；协作式 yield/block/exit 与抢占式切换共用全帧上下文。`tasks` 查看任务状态与剩余时间片，`spawn` 创建协作 worker，`spin` 创建不让出 CPU 的演示任务验证抢占。
 
-尚未落地的能力包括：抢占式调度（tick 目前只计数不切换）、ELF 段装载、ring-3 用户栈、独立磁盘镜像组装和 QEMU TCG 启动回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
+尚未落地的能力包括：ELF 段装载、ring-3 用户栈、独立磁盘镜像组装和 QEMU TCG 启动回归（turbo-x 尚无引导扇区）。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。

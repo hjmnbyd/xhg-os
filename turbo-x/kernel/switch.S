@@ -1,31 +1,65 @@
-/* XHG Turbo X — cooperative context switch.
+/* XHG Turbo X — full-frame context switch.
  *
- * void xhg_switch(u64 *old_rsp, u64 new_rsp);
+ * V0.8 unifies cooperative and preemptive switching on the same interrupt
+ * frame layout used by the IRQ common in isr.S:
+ *
+ *   low -> high: r15..rax, vector, error, rip, rflags, cs, ss
+ *
+ * void xhg_switch_full(u64 *old_rsp, u64 new_rsp);
  *   rdi = pointer to the old task's saved rsp slot
  *   rsi = new task's saved rsp
  *
- * We save only the callee-saved registers (rbx, rbp, r12-r15); the caller
- * (task_schedule) keeps its own registers live across the call. The new stack
- * was built by task_create with the same frame layout:
- *   low -> high: r15, r14, r13, r12, rbp, rbx, return address
+ * The caller (task_schedule) runs in C context. We save all general registers
+ * and build a synthetic interrupt frame whose rip is the return address into
+ * the C caller, then swap stacks and resume with iretq. The resumed task
+ * returns to its own C call site as if xhg_switch_full had returned.
  */
 .text
-.globl xhg_switch
-xhg_switch:
-    push %rbx
-    push %rbp
-    push %r12
-    push %r13
-    push %r14
+.globl xhg_switch_full
+xhg_switch_full:
     push %r15
+    push %r14
+    push %r13
+    push %r12
+    push %r11
+    push %r10
+    push %r9
+    push %r8
+    push %rbp
+    push %rsi
+    push %rdi
+    push %rdx
+    push %rcx
+    push %rbx
+    push %rax
 
-    mov %rsp, (%rdi)      /* save old rsp into old task's slot */
-    mov %rsi, %rsp        /* load new task's stack */
+    /* The C return address sits just above the 15 saved registers. */
+    mov 15*8(%rsp), %rax
 
-    pop %r15
-    pop %r14
-    pop %r13
-    pop %r12
-    pop %rbp
+    push $0                 /* vector */
+    push $0                 /* error */
+    push %rax               /* rip = return address */
+    push $0x202             /* rflags: IF set */
+    push $0x08              /* cs = kernel code segment */
+    push $0x10              /* ss = kernel data segment */
+
+    mov %rsp, (%rdi)        /* save old frame pointer into old_rsp */
+    mov %rsi, %rsp          /* load new task's frame */
+
+    pop %rax
     pop %rbx
-    ret
+    pop %rcx
+    pop %rdx
+    pop %rdi
+    pop %rsi
+    pop %rbp
+    pop %r8
+    pop %r9
+    pop %r10
+    pop %r11
+    pop %r12
+    pop %r13
+    pop %r14
+    pop %r15
+    add $16, %rsp           /* skip vector + error */
+    iretq

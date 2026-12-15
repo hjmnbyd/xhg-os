@@ -1,5 +1,28 @@
 # XHG Turbo X 更新记录
 
+## V0.8 — 2026-12-15
+
+### tick 驱动抢占式调度
+
+- `switch.S` 重写为 `xhg_switch_full`：保存完整通用寄存器并构造中断帧（vector/error/rip/rflags/cs/ss），换栈后用 `iretq` 恢复；协作式与抢占式切换统一为同一套全帧布局。
+- `proc.c`：
+  - 新增 `quantum` 时间片字段（默认 10 拍，约 100 ms），`task_create` 构造全帧初始上下文（rip 指向 `task_trampoline`，cs=0x08、ss=0x10、rflags=0x202）。
+  - 新增 `task_preempt(frame)`：IRQ0 每拍递减当前任务时间片，到期保存中断帧并轮询选择下一个 READY 任务，返回新帧指针；无就绪任务时留在当前任务。
+  - 新增 `irq_tick_handler(frame)`：先 `timer_tick` 计数并 EOI，再调用 `task_preempt`。
+  - 协作式 `task_schedule` 改用 `xhg_switch_full`，`yield/block/exit` 路径不变。
+- `isr.S`：IRQ0 公共入口调用 `irq_tick_handler`，返回非零新帧指针时切换栈，再走统一的寄存器恢复与 `iretq`。
+- `shell.c`：新增 `spin` 命令，创建一个不让出 CPU 的演示任务，由 tick 抢占；`tasks` 列表增加剩余时间片显示。
+- `main.c` 启动模块列表更新为“抢占式调度”。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告（`-Wall -Wextra` 亦无告警），产物 ELF64 x86-64，BSS 红线通过；`build/` 不进 Git。
+
+### 尚未完成
+
+- ELF64 段装载、用户栈和 ring-3 跳转。
+- 独立磁盘镜像组装与 QEMU TCG 启动回归（turbo-x 尚无引导扇区，未做启动回归）。
+
 ## V0.7 — 2026-12-15
 
 ### PIT 定时器与 IRQ0 滴答

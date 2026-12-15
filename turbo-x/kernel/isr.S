@@ -87,8 +87,10 @@ xhg_isr_common:
     iretq
 
 /* IRQ0 (PIT timer). The CPU does not push an error code, so push a dummy.
- * The IRQ common saves the full frame, calls timer_tick, then restores and
- * iretq. Preemptive switching on tick arrives in a later milestone. */
+ * The IRQ common saves the full frame, calls irq_tick_handler (tick count,
+ * EOI, and preemptive scheduling). If the handler returns a non-zero new
+ * frame pointer, we swap stacks before restoring so the iretq resumes the
+ * next task; otherwise we return to the interrupted task. */
 .globl isr_32
 isr_32:
     push $0
@@ -114,8 +116,12 @@ xhg_irq_common:
     push %rax
 
     mov %rsp, %rdi
-    call timer_tick
+    call irq_tick_handler
 
+    test %rax, %rax
+    jz .irq_no_switch
+    mov %rax, %rsp         /* switch to the next task's saved frame */
+.irq_no_switch:
     pop %rax
     pop %rbx
     pop %rcx

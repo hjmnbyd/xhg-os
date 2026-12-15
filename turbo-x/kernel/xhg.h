@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 7
-#define XHG_VERSION_STRING "XHG Turbo X V0.7"
+#define XHG_VERSION_MINOR 8
+#define XHG_VERSION_STRING "XHG Turbo X V0.8"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -89,6 +89,7 @@ u64  vm_get_cr3(void);
 void vm_print_status(void);
 
 /* proc.c */
+struct xhg_frame;
 enum xhg_task_state {
     XHG_TASK_IDLE = 0,
     XHG_TASK_READY,
@@ -106,6 +107,7 @@ struct xhg_task {
     i32  state;
     u64  wait_channel; /* blocked wait channel, 0 = not waiting */
     i32  exit_code;
+    u32  quantum;      /* remaining ticks before preemption */
 };
 
 void tasks_init(void);
@@ -117,9 +119,14 @@ i32  task_wait(u64 channel);
 i32  task_wake(u64 channel);
 void task_list(void);
 
-/* switch.S: save callee-saved registers, swap stack, restore.
- * void xhg_switch(u64 *old_rsp, u64 new_rsp); */
-void xhg_switch(u64 *old_rsp, u64 new_rsp);
+/* Preemptive tick path: called from IRQ0 common with the saved frame.
+ * Returns the next task's frame pointer to switch to, or 0 to stay. */
+u64  task_preempt(struct xhg_frame *frame);
+u64  irq_tick_handler(struct xhg_frame *frame);
+
+/* switch.S: save a full interrupt frame, swap stack, restore with iretq.
+ * void xhg_switch_full(u64 *old_rsp, u64 new_rsp); */
+void xhg_switch_full(u64 *old_rsp, u64 new_rsp);
 
 /* mfs.c / vfs.c */
 i32  vfs_open(const char *path, u32 flags);

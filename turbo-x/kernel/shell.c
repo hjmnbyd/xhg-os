@@ -27,13 +27,30 @@ static void demo_worker(void)
     task_exit(0);
 }
 
+/* CPU-bound worker that never yields. It relies on the tick-driven
+ * preemptive scheduler to be switched out; created by the `spin` command. */
+static void spin_worker(void)
+{
+    for (u64 i = 0; i < 2000000; i++) {
+        if ((i % 200000) == 0) {
+            console_puts("[spin] pid=");
+            print_dec((u64)task_current_pid());
+            console_puts(" i=");
+            print_dec(i);
+            console_puts("\n");
+        }
+    }
+    console_puts("[spin] done\n");
+    task_exit(0);
+}
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)
         return;
 
     if (xhg_strcmp(line, "help") == 0) {
-        console_puts("Commands: help, version, ls, pginfo, tasks, spawn, ticks, exit\n");
+        console_puts("Commands: help, version, ls, pginfo, tasks, spawn, spin, ticks, exit\n");
     } else if (xhg_strcmp(line, "ticks") == 0) {
         console_puts("ticks=");
         print_dec(xhg_ticks);
@@ -58,6 +75,17 @@ void shell_run_line(const char *line)
             print_dec((u64)pid);
             console_puts("\n");
             task_yield();
+        }
+    } else if (xhg_strcmp(line, "spin") == 0) {
+        i32 pid = task_create("spin", spin_worker);
+        if (pid < 0) {
+            console_puts("spin failed: ");
+            print_dec((u64)(-pid));
+            console_puts("\n");
+        } else {
+            console_puts("spun pid=");
+            print_dec((u64)pid);
+            console_puts(" (preempted by tick)\n");
         }
     } else if (xhg_strcmp(line, "exit") == 0) {
         xhg_exit_code = 0;
