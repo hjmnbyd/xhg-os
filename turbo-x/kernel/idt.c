@@ -36,6 +36,7 @@ extern void isr_17(void);
 extern void isr_18(void);
 extern void isr_19(void);
 extern void isr_20(void);
+extern void isr_32(void);
 
 void idt_set_gate(u32 vector, void *handler, u8 dpl)
 {
@@ -83,6 +84,9 @@ void idt_init(void)
     idt_set_gate(18, isr_18, 0);
     idt_set_gate(19, isr_19, 0);
     idt_set_gate(20, isr_20, 0);
+
+    /* IRQ0: PIT timer tick (vector 32). */
+    idt_set_gate(32, isr_32, 0);
 
     struct { u16 limit; u64 base; } __attribute__((packed)) idtr;
     idtr.limit = (u16)sizeof(idt) - 1;

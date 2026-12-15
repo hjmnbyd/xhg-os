@@ -1,5 +1,26 @@
 # XHG Turbo X 更新记录
 
+## V0.7 — 2026-12-15
+
+### PIT 定时器与 IRQ0 滴答
+
+- 新增 `timer.c`：初始化 8253 PIT 通道 0（输入 1193182 Hz，分频到约 100 Hz），解除主 PIC 的 IRQ0 屏蔽，`sti` 开中断。
+- `timer_tick()` 每拍递增 `xhg_ticks` 并向主 PIC 发 EOI。
+- `isr.S` 新增 `isr_32` 桩与 `xhg_irq_common`：保存完整寄存器帧后调用 `timer_tick`，恢复后 `iretq`。
+- `idt.c` 注册向量 32（IRQ0）到 `isr_32`。
+- `main.c` 在 IDT 初始化后调用 `timer_init()`；`shell.c` 新增 `ticks` 命令查看当前滴答数。
+- `XHG_SYS_TICKS(5)` 现在返回真实递增的 tick 计数，不再恒为 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告（`-Wall -Wextra` 亦无告警），产物 ELF64 x86-64，BSS 红线通过；`build/` 不进 Git。
+
+### 尚未完成
+
+- 抢占式调度（当前 tick 只计数，不切换任务；仍为协作式）。
+- ELF64 段装载、用户栈和 ring-3 跳转。
+- 独立磁盘镜像组装与 QEMU TCG 启动回归（本轮环境已装 QEMU，但 turbo-x 尚无引导扇区，未做启动回归）。
+
 ## V0.6 — 2026-12-15
 
 ### 真实上下文切换

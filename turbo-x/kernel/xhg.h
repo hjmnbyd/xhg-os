@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 6
-#define XHG_VERSION_STRING "XHG Turbo X V0.6"
+#define XHG_VERSION_MINOR 7
+#define XHG_VERSION_STRING "XHG Turbo X V0.7"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -60,6 +60,10 @@ void *xhg_memcpy(void *dst, const void *src, u64 len);
 
 /* cpu/gdt.c */
 void gdt_init(void);
+
+/* timer.c: PIT channel 0 at ~100 Hz, IRQ0 tick. */
+void timer_init(void);
+void timer_tick(void);
 
 /* cpu/idt.c and isr.S */
 struct xhg_frame {

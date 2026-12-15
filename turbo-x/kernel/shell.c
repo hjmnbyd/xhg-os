@@ -33,7 +33,11 @@ void shell_run_line(const char *line)
         return;
 
     if (xhg_strcmp(line, "help") == 0) {
-        console_puts("Commands: help, version, ls, pginfo, tasks, spawn, exit\n");
+        console_puts("Commands: help, version, ls, pginfo, tasks, spawn, ticks, exit\n");
+    } else if (xhg_strcmp(line, "ticks") == 0) {
+        console_puts("ticks=");
+        print_dec(xhg_ticks);
+        console_puts("\n");
     } else if (xhg_strcmp(line, "pginfo") == 0) {
         vm_print_status();
     } else if (xhg_strcmp(line, "version") == 0) {

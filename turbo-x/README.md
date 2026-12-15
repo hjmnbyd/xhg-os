@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V0.6 — 真实上下文切换、轮询调度与等待唤醒**
+**版本：V0.7 — PIT 定时器与 IRQ0 滴答**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.6 在 V0.5 分页与异常门之上落地真实上下文切换：`xhg_switch` 保存/恢复 callee-saved 寄存器并换栈，`task_create` 分配内核栈构造初始帧，轮询调度在 READY 任务间切换，`task_wait/task_wake` 支持按通道阻塞与唤醒。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V0.7 在 V0.6 真实上下文切换之上接入 PIT 定时器：通道 0 约 100 Hz 触发 IRQ0，`timer_tick` 递增 `xhg_ticks`，`ticks` 命令可查看；这是抢占式调度的计时基础。
 
 ## 设计边界
 
@@ -27,6 +27,7 @@ turbo-x/
 │   ├── mm.c          # 静态 bump 内核堆
 │   ├── vm.c          # 真实页表激活与 W^X 拆分
 │   ├── proc.c        # 进程表、轮询调度、上下文切换与等待唤醒
+│   ├── timer.c       # PIT 通道 0 与 IRQ0 滴答
 │   ├── mfs.c         # 内存文件系统
 │   ├── vfs.c         # 文件描述符与 VFS 包装
 │   ├── elf.c         # ELF64 头校验与入口读取
@@ -71,7 +72,7 @@ cd turbo-x
 | 2 | `XHG_SYS_WRITE` | 向早期控制台输出字节 |
 | 3 | `XHG_SYS_VERSION` | 读取内核版本字符串 |
 | 4 | `XHG_SYS_YIELD` | 让出 CPU，触发轮询调度 |
-| 5 | `XHG_SYS_TICKS` | 读取内核 tick 计数（当前为 0） |
+| 5 | `XHG_SYS_TICKS` | 读取内核 tick 计数（PIT 约 100 Hz 递增） |
 | 6 | `XHG_SYS_OPEN` | 打开或创建 MFS 文件 |
 | 7 | `XHG_SYS_READ` | 从文件描述符读取字节 |
 | 8 | `XHG_SYS_CLOSE` | 关闭文件描述符 |
@@ -81,6 +82,6 @@ cd turbo-x
 
 ## 当前状态
 
-V0.6 已实现真实上下文切换：`xhg_switch` 保存/恢复 callee-saved 寄存器并换栈，`task_create` 分配内核栈构造初始帧，轮询调度在 READY 任务间切换，`task_wait/task_wake` 支持按通道阻塞与唤醒。`tasks` 命令查看任务状态，`spawn` 命令创建演示 worker 验证切换路径。
+V0.7 已接入 PIT 定时器：通道 0 约 100 Hz 触发 IRQ0，`timer_tick` 递增 `xhg_ticks`，`ticks` 命令查看当前滴答数。V0.6 的真实上下文切换、轮询调度与等待唤醒保持可用，`tasks` 查看任务状态，`spawn` 创建演示 worker 验证切换路径。
 
-尚未落地的能力包括：定时器中断与抢占式调度、ELF 段装载、ring-3 用户栈、独立磁盘镜像组装和 QEMU TCG 启动回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
+尚未落地的能力包括：抢占式调度（tick 目前只计数不切换）、ELF 段装载、ring-3 用户栈、独立磁盘镜像组装和 QEMU TCG 启动回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
