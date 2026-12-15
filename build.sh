@@ -45,7 +45,17 @@ ZBYTES=$(( 0x508000 ))
 # v1.67.1：内核文件在拷贝区头部偏移 0x1000（源 0x8000 起，内核在 0x9000），
 # 映射整体上移一页；KSLOTS 相应扣掉 0x1000，保证 P_max+0x1000+ZBYTES
 # 不越过 128MB 内存顶。
-KSLOTS=$(( (0x8000000 - KLINK - ZBYTES - 0x1000) / 4096 ))
+# v1.89.72（r18971a 判读定案）：KASLR 窗口从「到 128MB 顶」收窄到
+# exec arena 底 0x4600000 为止——v1.89.7 arena 设计时假定内核顶
+# 固定 0x4600000（「内核顶 0x4600000 之上」），但 v1.61 KASLR 把坑位
+# 随机到 0x7AF8000，两窗口重叠（坑位 >0x4600000 的开机约占 86%）：
+# arena 根表/cpt/栈副本/26MB scratch 全落在内核镜像物理页上——
+# glxtest exec 清零 scratch 把内核 .text 物理页整页写零（r18971a r1
+# 验尸金丝雀 0/0|0/0|b2 实锤），exec 子内存吃进内核镜像字节
+# （r2/r4/r5 确定性野指针 cr2=bb89eb79e7eed236=内核镜像字节）。
+# 崩/冻/风暴三案同源。窗口收窄后 P_max+0x1000+ZBYTES ≤ 0x4600000，
+# 内核物理镜像与 arena 永不相交（248 个坑位，熵 7.97 bit）。
+KSLOTS=$(( (0x4600000 - KLINK - ZBYTES - 0x1000) / 4096 + 1 ))
 echo "    kernel.bin: $KBYTES 字节  sum=$KSUM  __bss_end=$BEND"
 
 # ---- v1.64 三道关卡：内核长高以前是静默炸机，现在当场报原因 ----
@@ -73,9 +83,16 @@ KEND=$(( KBASE + KBYTES ))
 # boot.asm 补第十二装载段（LBA 433~439 → 0x3E000~0x3F7FF），页表区挪到
 # 0x41000~0x43FFF（stage2/proc.c×2/kpti.c 五处同步）；封印 440、账本
 # 450、app3 460 均不动；0x3F800 满载时尾 LBA 439 仍 < 封印 440。
-if [ "$KEND" -gt $(( 0x3F800 )) ]; then
-    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载硬能力（0x3F800，"
-    echo "      页表区在其后；封印在 LBA 440）。给 boot.asm 补装载段或瘦身！"
+# v1.89.75：内核长到 221944B（四件套鉴别探针），踩出两颗地雷——
+# ①第十二段实写 7 扇区只盖到 0x3EDFF（v1.89.58 注释 0x3F7FF 是
+#   12 扇区的账），内核尾 0x538B 没进内存→开机崩循环串口零输出，
+#   boot.asm 补满 12 扇区（LBA 433~444 → 0x3E000~0x3F7FF）；
+# ②内核尾 LBA 442 > 封印 440，封印 dd 反把内核尾 3 扇区盖掉——
+#   封印挪 LBA 444（kernel/xhg.c XHG_SEAL_LBA 同步），硬能力收到
+#   0x3F600（LBA 443 止，账本 450、app3 460 不动）。
+if [ "$KEND" -gt $(( 0x3F600 )) ]; then
+    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载硬能力（0x3F600，"
+    echo "      封印在 LBA 444）。给 boot.asm 补装载段+挪封印或瘦身！"
     exit 1
 fi
 if [ "$BEND" -gt $(( 0x4500000 )) ]; then
@@ -302,8 +319,8 @@ if [ -f tools/xhgseal.c ]; then
     # v1.67：VMA/LMA 分离后，文件偏移 = RO_END(VMA) - KLINK(VMA)
     RO_OFF=$(( RO_END - KLINK ))
     tools/xhgseal kernel/kernel.bin "$RO_OFF" boot/xhgseal.bin
-    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=440 conv=notrunc status=none
-    echo "    XHG seal: ro_end_off=$RO_OFF → 扇区 440"
+    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=444 conv=notrunc status=none
+    echo "    XHG seal: ro_end_off=$RO_OFF → 扇区 444（v1.89.75 从 440 挪来）"
 fi
 
 # v1.67：pthread 验收 → 82000 号扇区，linuxpt 命令加载

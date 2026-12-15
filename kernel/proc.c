@@ -200,6 +200,12 @@ void probe_xdump(u64 rip, u64 cr2) {
     probe_putc('\n');
 }
 
+/* v1.89.75 治本槽位：验尸首组打印与 [lit] 直读探针显式共用同一符号——
+ * 74 系教训「探针槽位每版从符号表重取」的根治版：直读地址=打印将读
+ * 地址由链接器统一填定，rodata 再移位也不会错位。sched.c [txt1] 经
+ * kernel.h extern 同址直读（AP 视角对表）。 */
+const char fx_t_lit[] = "[fx] t=";
+
 void proc_autopsy(void) {
     g_in_autopsy = 1;   /* v1.89.63：再入闸落闸（F 拍后抬闸） */
     probe_putc('D');    /* v1.89.61：入口拍（D 有 E 无=劫持在首组打印链内） */
@@ -209,30 +215,96 @@ void proc_autopsy(void) {
      * 风暴时随 BSP 钉死停摆，污染瞬间永远落在盲窗；改在验尸进场时
      * 同步采三页 64 位和直打进验尸流，直接回答「验尸进场时文本/
      * rodata 是否已被污染、污染在哪页」。和值高低各半打十进制。 */
+    /* v1.89.75 双采样夹打印+直读二读（r18974a 终判设计四件套①③）：
+     * 读路径分裂现场=「求和读净→字符串读垃圾→稍后读净」微秒窗。
+     * 采样 A → 打印 → 采样 B 夹住打印动作本身；[lit] 直读后立即二读
+     * 同址（双读一致性）；洪流首印后再采样 C——三分窗：A 净+B 垃圾=
+     * 窗在打印前；A/B 净+lit 垃圾=打印路径读分裂；lit 垃圾+lit2 净=
+     * 单发瞬读；C 垃圾=窗口持续。 */
     {
         volatile u64 *tp0 = (volatile u64 *)0x4003000UL;
         volatile u64 *tp1 = (volatile u64 *)0x4004000UL;
         volatile u64 *tp2 = (volatile u64 *)0x4027000UL;
         volatile u64 *tp3 = (volatile u64 *)0x4005000UL; /* v1.89.73：probe_puts 代码页 */
-        u64 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-        for (int k = 0; k < 512; k++) { s0 += tp0[k]; s1 += tp1[k]; s2 += tp2[k]; s3 += tp3[k]; }
+        u64 sa[4], sb[4], sc[4];
+        for (int k = 0; k < 512; k++) { sa[0]+=tp0[k]; sa[1]+=tp1[k]; sa[2]+=tp2[k]; sa[3]+=tp3[k]; }
         probe_puts("[fx] txt=");
-        probe_putint((int)(s0 >> 32)); probe_putc('/'); probe_putint((int)s0);
+        probe_putint((int)(sa[0] >> 32)); probe_putc('/'); probe_putint((int)sa[0]);
         probe_putc('|');
-        probe_putint((int)(s1 >> 32)); probe_putc('/'); probe_putint((int)s1);
+        probe_putint((int)(sa[1] >> 32)); probe_putc('/'); probe_putint((int)sa[1]);
         probe_putc('|');
-        probe_putint((int)(s2 >> 32)); probe_putc('/'); probe_putint((int)s2);
+        probe_putint((int)(sa[2] >> 32)); probe_putc('/'); probe_putint((int)sa[2]);
         probe_putc('|');
-        probe_putint((int)(s3 >> 32)); probe_putc('/'); probe_putint((int)s3);
+        probe_putint((int)(sa[3] >> 32)); probe_putc('/'); probe_putint((int)sa[3]);
+        probe_putc('\n');
+        for (int k = 0; k < 512; k++) { sb[0]+=tp0[k]; sb[1]+=tp1[k]; sb[2]+=tp2[k]; sb[3]+=tp3[k]; }
+        probe_puts("[fx] txt2=");
+        probe_putint((int)(sb[0] >> 32)); probe_putc('/'); probe_putint((int)sb[0]);
+        probe_putc('|');
+        probe_putint((int)(sb[1] >> 32)); probe_putc('/'); probe_putint((int)sb[1]);
+        probe_putc('|');
+        probe_putint((int)(sb[2] >> 32)); probe_putc('/'); probe_putint((int)sb[2]);
+        probe_putc('|');
+        probe_putint((int)(sb[3] >> 32)); probe_putc('/'); probe_putint((int)sb[3]);
+        probe_putc('\n');
+    }
+    /* v1.89.75 [lit] 直读改共用符号 fx_t_lit（治本槽位，见文件头注释）+
+     * 直读后立即二读同址（四件套③双读一致性检验）。 */
+    {
+        volatile u64 *lp = (volatile u64 *)(u64)fx_t_lit;
+        u64 l0 = lp[0], l1 = lp[1];
+        u64 m0 = lp[0], m1 = lp[1];
+        static char xb[17];
+        probe_puts("[fx] lit=");
+        for (int i = 0; i < 16; i++) {
+            unsigned v = (unsigned)((l0 >> ((15 - i) * 4)) & 0xF);
+            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
+        }
+        xb[16] = 0; probe_puts(xb);
+        for (int i = 0; i < 16; i++) {
+            unsigned v = (unsigned)((l1 >> ((15 - i) * 4)) & 0xF);
+            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
+        }
+        xb[16] = 0; probe_puts(xb);
+        probe_puts("/2=");
+        for (int i = 0; i < 16; i++) {
+            unsigned v = (unsigned)((m0 >> ((15 - i) * 4)) & 0xF);
+            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
+        }
+        xb[16] = 0; probe_puts(xb);
+        for (int i = 0; i < 16; i++) {
+            unsigned v = (unsigned)((m1 >> ((15 - i) * 4)) & 0xF);
+            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
+        }
+        xb[16] = 0; probe_puts(xb);
         probe_putc('\n');
     }
     /* v1.89.62：首组打印直写化——r18961a r3 劫持点在 serial 链内
      * （D 后 E 前），serial_putint 的 buf[12] 与整链 call 压栈都是
      * 风暴上下文的栈接触点；改走 probe_puts/probe_putint（静态缓冲，
      * 不碰栈不经 serial 链）。D→E 打通=serial 链涉案实锤。 */
-    probe_puts("[fx] t=");
+    probe_puts(fx_t_lit);   /* v1.89.75：改共用符号（治本槽位） */
     probe_putint((int)sys_ticks);
     probe_putc('E');    /* v1.89.61：首组打印返回拍 */
+    /* v1.89.75 四件套①后采样 C：洪流首印后立即重采四页——若打印后
+     * 采样即垃圾=污染窗持续；净=打印窗口内单发瞬态。 */
+    {
+        volatile u64 *tp0 = (volatile u64 *)0x4003000UL;
+        volatile u64 *tp1 = (volatile u64 *)0x4004000UL;
+        volatile u64 *tp2 = (volatile u64 *)0x4027000UL;
+        volatile u64 *tp3 = (volatile u64 *)0x4005000UL;
+        u64 sc[4] = {0,0,0,0};
+        for (int k = 0; k < 512; k++) { sc[0]+=tp0[k]; sc[1]+=tp1[k]; sc[2]+=tp2[k]; sc[3]+=tp3[k]; }
+        probe_puts("[fx] txt3=");
+        probe_putint((int)(sc[0] >> 32)); probe_putc('/'); probe_putint((int)sc[0]);
+        probe_putc('|');
+        probe_putint((int)(sc[1] >> 32)); probe_putc('/'); probe_putint((int)sc[1]);
+        probe_putc('|');
+        probe_putint((int)(sc[2] >> 32)); probe_putc('/'); probe_putint((int)sc[2]);
+        probe_putc('|');
+        probe_putint((int)(sc[3] >> 32)); probe_putc('/'); probe_putint((int)sc[3]);
+        probe_putc('\n');
+    }
     serial_puts(" curp="); serial_puthex64((u64)curp);
     if (!curp_sane(curp)) serial_puts(" CURP-RANGE-BAD");
     else if (curp && !(curp->used && curp->pid >= 42 &&

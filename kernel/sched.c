@@ -621,6 +621,32 @@ static u64 do_sched_tick(int core, u64 rsp) {
             txt_o[0] = s0; txt_o[1] = s1; txt_o[2] = s2; txt_o[3] = s3;
         }
     }
+    /* v1.89.74 [txt1] AP 侧字面量金丝雀：r18973a 终判——四页金丝雀（BSP
+     * 视角）风暴轮全零漂移但洪流照打，双核锁步打印在案（69a floodregs
+     * 双核同钉 probe_puts.loop，RDI=字面量槽位），AP TLB 陈旧实锤在案
+     * （v1.89.42 方向未落码）。若 AP 的 TLB 停在旧映射，AP 读字面量
+     * 槽位拿到的是旧物理页字节——BSP 金丝雀永远采不到（读的是新映射）。
+     * v1.89.75：直读改共用符号 fx_t_lit（治本槽位，74 系 rodata 移位
+     * 教训=红线：探针槽位每版从符号表重取）；拍点加密——风暴窗
+     * （t≈260~320s，sys_ticks 26000~32000）内每 4 tick 拍，窗外保持
+     * 32 tick，抓 AP 视角漂移的首次出现时刻。 */
+    {
+        static u64 lit1_o;
+        static u8  lit1_seen;
+        int hot = (sys_ticks >= 26000 && sys_ticks <= 32000);
+        if (core == 1 && (hot ? ((sys_ticks & 3) == 0) : ((sys_ticks & 31) == 8))) {
+            volatile u64 *lp = (volatile u64 *)(u64)fx_t_lit;
+            u64 v = *lp;
+            if (!lit1_seen) { lit1_seen = 1; lit1_o = v; }
+            else if (v != lit1_o) {
+                serial_puts("[txt1] t="); serial_putint((int)sys_ticks);
+                serial_puts(" o="); serial_puthex64(lit1_o);
+                serial_puts(" n="); serial_puthex64(v);
+                serial_puts("\n");
+                lit1_o = v;
+            }
+        }
+    }
     /* v1.89.68 [tc] 任务核绑定审计：用户任务创建即绑 BSP（sched.c
      * spawn/add 进程两处 core=0），全表唯一合法 core=1 槽=1 号心跳。
      * r18967tx 判读「AP 核跑用户任务 gfx_blit」的唯一账面通路=
