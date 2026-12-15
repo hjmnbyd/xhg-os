@@ -264,6 +264,7 @@ void proc_autopsy(void) {
             unsigned v = lbp[i];
             probe_putc("0123456789ABCDEF"[v >> 4]);
             probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_putc('.');    /* v1.89.78 防混：伪象窗内 "5B.5B." 可与洪流原始 0x5B 字节流区分 */
         }
         probe_putc('\n');
     }
@@ -329,7 +330,8 @@ void proc_autopsy(void) {
             ob[16] = 0;
             probe_puts(pfx);
             probe_puts(ob);
-            probe_putc('/');
+            probe_putc('/');    /* v1.89.78 防混：v/v2 间与字节间加分隔 */
+            probe_putc('.');
             for (int j = 0; j < 16; j++) {
                 unsigned h = (unsigned)((v2 >> ((15 - j) * 4)) & 0xF);
                 ob[j] = h < 10 ? '0' + (char)h : 'A' + (char)(h - 10);
@@ -357,6 +359,7 @@ void proc_autopsy(void) {
             unsigned v = bp[i];
             probe_putc("0123456789ABCDEF"[v >> 4]);
             probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_putc('.');    /* v1.89.78 防混格式，同 [litb] */
         }
         probe_putc('\n');
     }
@@ -369,6 +372,7 @@ void proc_autopsy(void) {
             unsigned v = bp[i];
             probe_putc("0123456789ABCDEF"[v >> 4]);
             probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_putc('.');    /* v1.89.78 防混格式，同 [litb] */
         }
     }
     probe_putc('E');    /* v1.89.61：首组打印返回拍 */

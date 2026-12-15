@@ -259,6 +259,34 @@ void pf_handler(u64 *sp) {
     }
     /* 其他页错误：报地址和错误码后停机（裸机没别的活路） */
 halt:
+    /* v1.89.78 [pfb] 真第二挂点：验尸前时刻拍——r18977a 批内证伪
+     * 「新探针零执行」（实为读伪象改写标签、值存活），本拍抓「验尸
+     * 进场前」的 fx_t_lit 状态，与验尸内 [litb]/[lit] 形成时刻对照：
+     * pfb 脏+litb 净=污染窗在验尸前且已复原（单发瞬态定谳素材）；
+     * pfb/litb 同脏=窗口持续。字节读带 '.' 防混（同 [litb] 格式），
+     * 另附 u64 直读两拍。probe 直写不碰栈不经 serial 链。 */
+    {
+        volatile const unsigned char *pbp = (volatile const unsigned char *)(u64)fx_t_lit;
+        volatile u64 *plp = (volatile u64 *)(u64)fx_t_lit;
+        probe_puts("[pfb] ");
+        for (int i = 0; i < 16; i++) {
+            unsigned v = pbp[i];
+            probe_putc("0123456789ABCDEF"[v >> 4]);
+            probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_putc('.');
+        }
+        probe_putc('|');
+        for (int i = 0; i < 16; i++) {
+            unsigned h = (unsigned)((plp[0] >> ((15 - i) * 4)) & 0xF);
+            probe_putc(h < 10 ? (char)('0' + h) : (char)('A' + (h - 10)));
+        }
+        probe_putc('|');
+        for (int i = 0; i < 16; i++) {
+            unsigned h = (unsigned)((plp[1] >> ((15 - i) * 4)) & 0xF);
+            probe_putc(h < 10 ? (char)('0' + h) : (char)('A' + (h - 10)));
+        }
+        probe_putc('\n');
+    }
     /* v1.89.55 崩场验尸：致命 #PF 停机前同步跑全套体检打 [fx] 现场，
      * 放最前——防后续打印中途串口丢线丢关键取证（盲窗归零）。 */
     /* v1.89.63 X 拍再入闸：验尸中途被炸（g_in_autopsy=1）的致命
