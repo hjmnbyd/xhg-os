@@ -630,6 +630,20 @@ static u64 do_sched_tick(int core, u64 rsp) {
      * 教训=红线：探针槽位每版从符号表重取）；拍点加密——风暴窗
      * （t≈260~320s，sys_ticks 26000~32000）内每 4 tick 拍，窗外保持
      * 32 tick，抓 AP 视角漂移的首次出现时刻。 */
+    /* v1.89.76 [aps] BSP 触发 AP 同步拍：BSP 验尸窗口（洪流首印前）置
+     * ap_shot_req，AP 调度循环见旗即连读 fx_t_lit 8 次打首/末值——把
+     * AP 拍点从固定节拍拉到窗口边。迟到拍（窗口后）读净值亦有对表价值：
+     * 若 AP 连迟到拍都读脏=AP 视角与 BSP 持续分裂（陈旧映射实锤升级）。 */
+    if (core == 1 && ap_shot_req) {
+        volatile u64 *lp = (volatile u64 *)(u64)fx_t_lit;
+        u64 f = lp[0], l = f;
+        for (int i = 0; i < 7; i++) l = lp[0];
+        ap_shot_req = 0;
+        serial_puts("[aps] t="); serial_putint((int)sys_ticks);
+        serial_puts(" f="); serial_puthex64(f);
+        serial_puts(" l="); serial_puthex64(l);
+        serial_puts("\n");
+    }
     {
         static u64 lit1_o;
         static u8  lit1_seen;

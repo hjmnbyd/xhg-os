@@ -2803,7 +2803,25 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
             if (bw > 4096 || bh > 4096) return (u64)-22;
             u64 bytes = (u64)bw * bh * 4;
             if ((u64)buf < 0x200000UL ||
-                (u64)buf + bytes > 0x3600000UL) return (u64)-14;   /* -EFAULT */
+                (u64)buf + bytes > 0x3600000UL) {
+                /* v1.89.68 [gfw] blit 拒单留痕：r18967tx r1 野 src
+                 * （0x4080a42，VA 无人区）若从本门进，此处必留
+                 * x/y/w/h/buf 现场；门被绕过（执行脱轨直坠 gfx_blit）
+                 * 则本行缺席——与 [txt] 文本金丝雀对账，定「参数链
+                 * 垃圾」vs「野写脱轨」。限 20 行防洪流刷屏。 */
+                static u8 gfw_n;
+                if (gfw_n < 20) {
+                    gfw_n++;
+                    serial_puts("[gfw] x="); serial_putint((int)a2);
+                    serial_puts(" y="); serial_putint((int)a3);
+                    serial_puts(" w="); serial_putint((int)bw);
+                    serial_puts(" h="); serial_putint((int)bh);
+                    serial_puts(" buf="); serial_puthex64((u64)buf);
+                    serial_puts(" t="); serial_putint((int)sched_cur_task());
+                    serial_puts("\n");
+                }
+                return (u64)-14;   /* -EFAULT */
+            }
             return (u64)gfx_blit((int)a2, (int)a3, (int)bw, (int)bh, buf);
         }
         /* v1.75 山④：op2 读键（非阻塞）——app 前台跑时 shell 不在收键，

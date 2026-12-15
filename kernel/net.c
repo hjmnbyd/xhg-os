@@ -79,15 +79,47 @@ static u16 cksum(const u8 *p, u32 len) {
     return (u16)(~sum & 0xFFFF);
 }
 
+/* ---- v1.89.67 冻结案修复：TX 全局自旋锁（文件级，eth_send 与 ping 直发共用） ---- */
+static volatile int tx_lk = 0;
+static volatile u32 tx_lk_since = 0;
+
+static int raw_tx_locked(int card, const void *frame, u32 len) {
+    u32 wait0 = sys_ticks;
+    while (__sync_lock_test_and_set(&tx_lk, 1)) {
+        if (sys_ticks - tx_lk_since > 500) { tx_lk = 0; continue; }  /* 吊死抢回 */
+        if (sys_ticks - wait0 > 500) return -1;                      /* 等锁超时放弃 */
+        asm volatile("pause");
+    }
+    tx_lk_since = sys_ticks;
+    int rc = e1000_send(card, frame, len);
+    __sync_lock_release(&tx_lk);
+    return rc;
+}
+
 /* ---- 发一帧以太网（card：从哪张卡出去） ---- */
 static int eth_send(int card, const u8 *dst, u16 type, const u8 *payload, u32 plen) {
     static u8 frame[1536];
-    if (14 + plen > 1536) return -1;
+    /* v1.89.67 冻结案修复：TX 全局自旋锁。
+     * 案情：BSP 核（tcp_send）与 AP 核（task_heartbeat 泵包回 ARP 应答）
+     * 并发进 e1000_send，tx_ring/tx_tail 无锁竞态 + status 永久自旋
+     * → 心跳任务吊死在 net_poll 内（task_heartbeat+0x9c 签名）。
+     * 锁覆盖 frame 拷贝+发送全程；等锁 5 秒超时放弃（防吊死传染），
+     * 锁持有超 5 秒视为持有者吊死，抢回自愈。 */
+    u32 wait0 = sys_ticks;
+    while (__sync_lock_test_and_set(&tx_lk, 1)) {
+        if (sys_ticks - tx_lk_since > 500) { tx_lk = 0; continue; }  /* 吊死抢回 */
+        if (sys_ticks - wait0 > 500) return -1;                      /* 等锁超时放弃 */
+        asm volatile("pause");
+    }
+    tx_lk_since = sys_ticks;
+    if (14 + plen > 1536) { __sync_lock_release(&tx_lk); return -1; }
     u8 *sm = e1000_mac(card);
     for (int i = 0; i < 6; i++) { frame[i] = dst[i]; frame[6 + i] = sm[i]; }
     frame[12] = type >> 8; frame[13] = type & 0xFF;
     for (u32 i = 0; i < plen; i++) frame[14 + i] = payload[i];
-    return e1000_send(card, frame, 14 + plen);
+    int rc = e1000_send(card, frame, 14 + plen);
+    __sync_lock_release(&tx_lk);
+    return rc;
 }
 
 /* ---- ARP：广播问「这个 IP 是哪块网卡？」 ---- */
@@ -269,7 +301,7 @@ int net_ping(const char *ipstr) {
 
     want_icmp = 1; icmp_id = 0x1234; icmp_seq = 1; icmp_got = 0;
     u32 t0 = sys_ticks;
-    e1000_send(0, pkt, 14 + tlen);
+    raw_tx_locked(0, pkt, 14 + tlen);   /* v1.89.67：直发也走 TX 锁 */
     u32 deadline = sys_ticks + 500;
     int r = -5;
     while ((int)(deadline - sys_ticks) > 0) {

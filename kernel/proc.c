@@ -206,6 +206,11 @@ void probe_xdump(u64 rip, u64 cr2) {
  * kernel.h extern 同址直读（AP 视角对表）。 */
 const char fx_t_lit[] = "[fx] t=";
 
+/* v1.89.76 ②BSP 触发 AP 同步拍：BSP 验尸窗口内置旗，AP 调度循环见旗
+ * 即连读同址打首/末值——把 AP 拍点从固定 4 tick 拉到窗口边（75 系终判：
+ * 脏窗口微秒级 vs 拍点 4 tick，命中概率趋零，[txt1] 全批零打印）。 */
+volatile unsigned int ap_shot_req;
+
 void proc_autopsy(void) {
     g_in_autopsy = 1;   /* v1.89.63：再入闸落闸（F 拍后抬闸） */
     probe_putc('D');    /* v1.89.61：入口拍（D 有 E 无=劫持在首组打印链内） */
@@ -279,6 +284,40 @@ void proc_autopsy(void) {
         xb[16] = 0; probe_puts(xb);
         probe_putc('\n');
     }
+    /* v1.89.76 ①窗口内 dump：fx_t_lit 起始 32 字节原始 hex——求和只能看
+     * 「变了又复原」，垃圾内容直接可读才能与镜像/rodata/旧版比对定源
+     * （75 系终判：脏值=确定性数据，跨开机逐位复现）。 */
+    {
+        volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
+        probe_puts("[dmp] ");
+        for (int i = 0; i < 32; i++) {
+            unsigned v = bp[i];
+            probe_putc("0123456789ABCDEF"[v >> 4]);
+            probe_putc("0123456789ABCDEF"[v & 0xF]);
+        }
+        probe_putc('\n');
+    }
+    /* v1.89.76 ③偏移读画脏区地图：fx_t_lit 起按 0/0x40/0x80/0x200/0x800
+     * 五点各直读一个 u64——脏区是整页还是局部、向哪个方向延展。 */
+    {
+        volatile const u64 *mp = (volatile const u64 *)(u64)fx_t_lit;
+        static const unsigned long offs[5] = {0, 0x40, 0x80, 0x200, 0x800};
+        probe_puts("[map] ");
+        for (int i = 0; i < 5; i++) {
+            u64 v = *(volatile const u64 *)((const char *)mp + offs[i]);
+            char ob[17];
+            for (int j = 0; j < 16; j++) {
+                unsigned h = (unsigned)((v >> ((15 - j) * 4)) & 0xF);
+                ob[j] = h < 10 ? '0' + (char)h : 'A' + (char)(h - 10);
+            }
+            ob[16] = 0;
+            probe_puts(ob);
+            probe_putc(i == 4 ? '\n' : ' ');
+        }
+    }
+    /* v1.89.76 ②置 AP 同步拍旗：洪流首印前一刻置位，AP 见旗即拍
+     * （AP 侧 sched.c [aps]，拍完自清；AP 迟到拍=窗口后净值亦有对表价值）。 */
+    ap_shot_req = 1u;
     /* v1.89.62：首组打印直写化——r18961a r3 劫持点在 serial 链内
      * （D 后 E 前），serial_putint 的 buf[12] 与整链 call 压栈都是
      * 风暴上下文的栈接触点；改走 probe_puts/probe_putint（静态缓冲，
@@ -303,6 +342,19 @@ void proc_autopsy(void) {
         probe_putint((int)(sc[2] >> 32)); probe_putc('/'); probe_putint((int)sc[2]);
         probe_putc('|');
         probe_putint((int)(sc[3] >> 32)); probe_putc('/'); probe_putint((int)sc[3]);
+        probe_putc('\n');
+    }
+    /* v1.89.76 ①对照 dump2：窗口外（C 采样后）同址 32 字节——与 [dmp]
+     * 逐字节对表：dmp 脏+dmp2 净=窗口内瞬态内容被抓住（定源素材）；
+     * 两者同=窗口持续或 dmp 本就净。 */
+    {
+        volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
+        probe_puts("[dmp2] ");
+        for (int i = 0; i < 32; i++) {
+            unsigned v = bp[i];
+            probe_putc("0123456789ABCDEF"[v >> 4]);
+            probe_putc("0123456789ABCDEF"[v & 0xF]);
+        }
         probe_putc('\n');
     }
     serial_puts(" curp="); serial_puthex64((u64)curp);

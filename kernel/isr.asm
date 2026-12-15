@@ -356,17 +356,29 @@ probe_putc:
 ; buf[12] 栈写都是风暴上下文的栈接触点。本出口不碰栈不查 LSR，
 ; 验尸首组改走这里：下批风暴轮 D→E 若打通=serial 链涉案实锤；
 ; 仍断=劫持在验尸 prologue/call 本身，再往深挖。
+; ---- v1.89.71 截断闸 ----
+; r18970a 判读实锤：洪流=验尸首句 probe_puts("[fx] t=") 吃进被污染
+; 字面量（D 后 E 永缺，洪流=纯 7 字节周期 "=[T%sru" 千万级重复，
+; 内核/盘镜像均无源区）。字面量被污染后无 NUL，本出口原样会灌到
+; 外部击杀，验尸 D 后全部拍次（E/curp/kn/pml4/F）被淹没。加 96 字符
+; 截断闸：超限打 '#' 返回，验尸得以走完全链；字面量干净时全部串
+; （最长 xbuf 17 字节）远短于闸，行为不变。
 global probe_puts
 probe_puts:
     mov rax, rdi
     mov dx, 0x3f8
+    xor r8, r8
 .loop:
     mov al, [rax]
     test al, al
     jz .done
     out dx, al
     inc rax
-    jmp .loop
+    inc r8
+    cmp r8, 96
+    jb .loop
+    mov al, '#'                 ; v1.89.71 截断标记
+    out dx, al
 .done:
     ret
 

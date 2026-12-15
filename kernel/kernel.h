@@ -334,6 +334,7 @@ void storm_sentinel(void);             /* v1.89.61：#DF 送达路径内哨兵�
 void probe_putc(u64 c);                /* v1.89.61：直写 0x3f8 单字符（isr.asm） */
 void probe_puts(const char *s);        /* v1.89.62：直写 0x3f8 字符串（isr.asm，不碰栈） */
 extern const char fx_t_lit[];          /* v1.89.75："[fx] t=" 共用字面量（proc.c 定义，sched.c 直读同址） */
+extern volatile unsigned int ap_shot_req;  /* v1.89.76：BSP 验尸窗口置旗，AP 见旗即同步拍（sched.c [aps]） */
 extern volatile u8 g_in_autopsy;       /* v1.89.63：验尸进行中旗标（X 拍再入闸） */
 void probe_xdump(u64 rip, u64 cr2);    /* v1.89.63：X 拍直写倾倒（再入闸触发） */
 void enter_user(u64 entry, u64 stack); /* iretq 降级进用户程序（exit 时回来） */

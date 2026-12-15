@@ -41,7 +41,9 @@ struct e1000_card {
     volatile struct tx_desc tx_ring[RING_LEN];
     volatile struct rx_desc rx_ring[RING_LEN];
     u8 tx_bufs[RING_LEN][BUF_SIZE];
+    u64 rx_guard_lo;                       /* v1.89.65 金丝雀：DMA 越界写现行抓捕 */
     u8 rx_bufs[RING_LEN][BUF_SIZE];
+    u64 rx_guard_hi;
     u32 mmio;
     u32 tx_tail, rx_cur;
     u8 mac[6];
@@ -58,10 +60,12 @@ static int ncards = 0;
  * 网卡 DMA 只认物理地址——以前拿虚拟地址当 DMA 地址，QEMU 从物理
  * 那头读到全零：帧发不出去、DD 不写回、DHCP 永远领不到 IP
  * （v1.40 之后网络没回归过，虫一直潜伏到 v1.68 才被抓）。
- * 走当前 CR3 页表换算。页表页本身都在低 1GB 恒等映射里，直接读。 */
+ * v1.89.65 错侧封堵：显式走内核 CR3（kpti_kcr3），不再读当前 CR3——
+ * KPTI 双表下影子 CR3 上下文调用会把内核 VMA 换算成垃圾 DMA 地址
+ * （RX DMA 坐实案头号嫌疑）。kpti_kcr3 未启用时（早启）回退当前 CR3。 */
 u64 e1000_v2p(u64 va) {
-    u64 cr3;
-    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    u64 cr3 = kpti_kcr3;
+    if (!cr3) asm volatile("mov %%cr3, %0" : "=r"(cr3));
     u64 *pml4 = (u64 *)(cr3 & ~0xFFFULL);
     u64 e = pml4[(va >> 39) & 0x1FF];
     if (!(e & 1)) return 0;
@@ -96,6 +100,38 @@ static u16 eeprom_read(struct e1000_card *c, u8 addr) {
 
 u8 my_mac[6];              /* 卡 1 的 MAC（旧代码的默认外网卡地址） */
 
+/* v1.89.65 决定性实验：收包不上武装（RX DISARM）。
+ * rnonic 对照坐实冻结与网卡在场强相关；本实验保留网卡但：
+ * ①RDT 恒 0（收包环不交给网卡，无可 DMA 落点）；
+ * ②RCTL 不写 EN（接收引擎不开）；
+ * ③e1000_recv 的 RDT 回写守卫（环未武装永不回写）。
+ * 判据：冻结消失=RX DMA 通道坐实（包到即 DMA 进紧邻 HEAP_BASE 的
+ * rx_bufs，错侧/越界踩堆底首块）；冻结依旧=RX DMA 洗白，回查 IRQ/
+ * MMIO/发包路径。实验结论落地后本开关回 0，由真修法接替。 */
+#define E1000_RX_DISARM 0
+#define E1000_RX_DISCARD 0   /* v1.89.67：实验收官，恢复交付，验证 TX 锁修复 */
+
+/* ---- v1.89.65 金丝雀与 DMA 审计 ---- */
+#define RXG_MAGIC 0x52473138393635ULL   /* "RG18965" */
+static volatile int rxg_barked;         /* 只叫一次，防风暴 */
+static void rxg_paint(struct e1000_card *c) {
+    c->rx_guard_lo = RXG_MAGIC;
+    c->rx_guard_hi = RXG_MAGIC;
+}
+static void rxg_audit(struct e1000_card *c, int card) {
+    if (rxg_barked) return;
+    if (c->rx_guard_lo != RXG_MAGIC || c->rx_guard_hi != RXG_MAGIC) {
+        serial_puts("[rxg] card=");
+        serial_putint(card);
+        serial_puts(" lo=");
+        serial_puthex64(c->rx_guard_lo);
+        serial_puts(" hi=");
+        serial_puthex64(c->rx_guard_hi);
+        serial_puts("\n");
+        rxg_barked = 1;
+    }
+}
+
 static void e1000_init(struct e1000_card *c, u32 bar) {
     c->mmio = bar;
 
@@ -105,6 +141,24 @@ static void e1000_init(struct e1000_card *c, u32 bar) {
     c->mac[2] = w1 & 0xFF;  c->mac[3] = w1 >> 8;
     c->mac[4] = w2 & 0xFF;  c->mac[5] = w2 >> 8;
 
+    /* v1.89.65：先换算后武装——任何落点换算为 0（未映射）即拒绝武装 */
+    rxg_paint(c);
+    {
+        u64 rxb = e1000_v2p((u64)c->rx_ring);
+        u64 b0 = e1000_v2p((u64)c->rx_bufs[0]);
+        u64 txb = e1000_v2p((u64)c->tx_ring);
+        serial_puts("[dma] rxring=");
+        serial_puthex64(rxb);
+        serial_puts(" rxbuf0=");
+        serial_puthex64(b0);
+        serial_puts(" txring=");
+        serial_puthex64(txb);
+        serial_puts("\n");
+        if (!rxb || !b0 || !txb) {
+            serial_puts("[dma] V2P-FAIL rx engine stays disarmed\n");
+            return;
+        }
+    }
     /* 收包环：一圈缓冲区登记给网卡，RDT=len-1 表示全部交出去了 */
     for (int i = 0; i < RING_LEN; i++) {
         c->rx_ring[i].addr = e1000_v2p((u64)c->rx_bufs[i]);
@@ -117,7 +171,9 @@ static void e1000_init(struct e1000_card *c, u32 bar) {
     }
     ew32(c, REG_RDLEN, RING_LEN * 16);
     ew32(c, REG_RDH, 0);
-    ew32(c, REG_RDT, RING_LEN - 1);
+#if !E1000_RX_DISARM
+    ew32(c, REG_RDT, RING_LEN - 1);      /* 实验版：环不交给网卡，RDT 恒 0 */
+#endif
 
     /* 发包环：status=1 表示「这单已签收」，槽位全空可发 */
     for (int i = 0; i < RING_LEN; i++) c->tx_ring[i].status = 1;
@@ -133,7 +189,11 @@ static void e1000_init(struct e1000_card *c, u32 bar) {
     /* 起链路：SLU 让网卡把网线「插上」 */
     ew32(c, REG_CTRL, er32(c, REG_CTRL) | (1 << 6));
     /* 收包开关：收广播/多播，缓冲 2048 */
+#if E1000_RX_DISARM
+    ew32(c, REG_RCTL, 0x001A);              /* 实验版：UPE|MPE|BAM，摘掉 EN，收包引擎不上电 */
+#else
     ew32(c, REG_RCTL, 0x801A);              /* EN|UPE|MPE|BAM */
+#endif
     /* 发包开关：PSP 让包凑不满也照发（别攒着） */
     ew32(c, REG_TCTL, 0x0A);                /* EN|PSP */
 }
@@ -148,12 +208,17 @@ void e1000_init_all(const u32 *bars, int n) {
     for (int i = 0; i < 6; i++) my_mac[i] = cards[0].mac[i];
 }
 
-/* 发一帧。等上一单签收完才发下一单（环够转就行） */
+/* 发一帧。等上一单签收完才发下一单（环够转就行）
+   v1.89.67：签收等待加超时兜底——TDH 卡死/描述符被竞态写坏时
+   不再永久自旋吊死调用核（冻结案 task_heartbeat+0x9c 签名根源之一） */
 int e1000_send(int card, const void *data, u32 len) {
     struct e1000_card *c = &cards[card];
     if (len > BUF_SIZE) return -1;
-    while (!(c->tx_ring[c->tx_tail].status & 1))     /* 等这个槽位空出来 */
-        ;
+    u64 spin = 0;
+    while (!(c->tx_ring[c->tx_tail].status & 1)) {   /* 等这个槽位空出来 */
+        if (++spin > 50000000ULL) return -1;         /* ~数秒仍无签收：放弃这单 */
+        asm volatile("pause");
+    }
     for (u32 i = 0; i < len; i++) c->tx_bufs[c->tx_tail][i] = ((const u8 *)data)[i];
     c->tx_ring[c->tx_tail].addr = e1000_v2p((u64)c->tx_bufs[c->tx_tail]);
     c->tx_ring[c->tx_tail].length = (u16)len;
@@ -167,12 +232,23 @@ int e1000_send(int card, const void *data, u32 len) {
 /* 收一帧。没包返回 0，有包返回长度并拷进 out */
 u32 e1000_recv(int card, void *out) {
     struct e1000_card *c = &cards[card];
+    rxg_audit(c, card);   /* v1.89.65：DMA 越界写现行抓捕 */
     if (!(c->rx_ring[c->rx_cur].status & 1)) return 0;  /* 这单还没送到 */
+#if E1000_RX_DISCARD
+    /* 实验版 v1.89.66：包到即弃——DMA 照走、环照转，但不清点不交付。
+       判据：冻结仍在=案在 DMA/环层；冻结消失=案在收包交付后的网络栈处理。 */
+    c->rx_ring[c->rx_cur].status = 0;
+    ew32(c, REG_RDT, c->rx_cur);
+    c->rx_cur = (c->rx_cur + 1) % RING_LEN;
+    return 0;
+#endif
     u32 len = c->rx_ring[c->rx_cur].length;
     if (len > BUF_SIZE) len = BUF_SIZE;
     for (u32 i = 0; i < len; i++) ((u8 *)out)[i] = c->rx_bufs[c->rx_cur][i];
     c->rx_ring[c->rx_cur].status = 0;                /* 缓冲区还给网卡 */
-    ew32(c, REG_RDT, c->rx_cur);
+#if !E1000_RX_DISARM
+    ew32(c, REG_RDT, c->rx_cur);                     /* 实验版：不回写 RDT，环保持不上武装 */
+#endif
     c->rx_cur = (c->rx_cur + 1) % RING_LEN;
     return len;
 }

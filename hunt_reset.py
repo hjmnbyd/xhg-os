@@ -138,14 +138,50 @@ for rnd in range(1, ROUNDS + 1):
         time.sleep(3)
         m.type('ffx -no-remote', delay=0.25)
         # 观察窗：等到 [elfsl] t3 zeroing 出现后再等 90s（重启窗口），或 300s 上限
+        # v1.89.69 04:23 班追加：宿主侧洪流抓捕——r18968a/r18969a 实锤垃圾
+        # 执行自备 out 直写串口（[fld] 客户机断路器零命中，洪流不经内核
+        # 串口出口），客户机侧无法自证。串口文件 3s 增量超 1MB 即判洪流
+        # （实测洪流 ~13MB/s，正常输出 <10KB/s），经 monitor info registers
+        # 抓双核寄存器现行（宿主侧不受客户机死活影响），连抓 3 次后提前
+        # 收轮（洪流轮继续跑只灌盘无增量信息）。
         rebooted = False
+        flood_caps = 0
+        _runid_now = os.environ.get('HUNT_RUNID') or 'tmp'
+        _ftag = f'{LOGS}/hunt{MEM}_{_runid_now}_{rnd}_floodregs.log'
+        last_sz = os.path.getsize(SER) if os.path.exists(SER) else 0
         for i in range(100):
             time.sleep(3)
             if hb_resets(SER):
                 rebooted = True
                 print(f'round {rnd}: REBOOT caught at +{i*3}s', flush=True)
                 break
-        if not rebooted:
+            sz = os.path.getsize(SER) if os.path.exists(SER) else last_sz
+            if sz - last_sz > 1024 * 1024 and flood_caps < 3:
+                flood_caps += 1
+                try:
+                    regs = m.cmd('info registers')
+                    # v1.89.70 04:23 班：补抓 CPU#1（r18969a 15 帧仅见 CPU#0，
+                    # AP 态全程盲区）；抓完切回 cpu 0 保持 monitor 缺省。
+                    m.cmd('cpu 1')
+                    regs1 = m.cmd('info registers')
+                    m.cmd('cpu 0')
+                    with open(_ftag, 'ab') as rf:
+                        rf.write(f'=== flood regs #{flood_caps} @+{i*3}s '
+                                 f'(serial +{sz-last_sz}B/3s) ===\n'.encode())
+                        rf.write(regs if isinstance(regs, bytes)
+                                 else str(regs).encode())
+                        rf.write(b'--- CPU1 ---\n')
+                        rf.write(regs1 if isinstance(regs1, bytes)
+                                 else str(regs1).encode())
+                    print(f'round {rnd}: FLOOD regs #{flood_caps} captured '
+                          f'@+{i*3}s (+{sz-last_sz}B/3s)', flush=True)
+                except Exception as e:
+                    print(f'round {rnd}: flood regs 抓取失败 {e!r}', flush=True)
+            last_sz = sz
+            if flood_caps >= 3:
+                print(f'round {rnd}: FLOOD early-cut（已抓 3 发现行）', flush=True)
+                break
+        if not rebooted and flood_caps < 3:
             print(f'round {rnd}: no reboot in window', flush=True)
         time.sleep(2)
     except Exception as e:

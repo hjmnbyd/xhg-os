@@ -262,9 +262,33 @@ static void serial_init_once(void) {
     outb(COM1_PORT + 4, 0x0B);   /* RTS/DSR/OUT2 */
     serial_ready = 1;
 }
+/* v1.89.69 [fld] 洪流断路器：r18968a 六轮全灭于「dp=」垃圾直写串口
+ * 洪流（风暴族新变体，t≈275-281s，r5 变体=垃圾执行坠 kmain flagbuf
+ * 区三重故障），洪流轮无任何异常现场可抓（外部击杀收轮）。本哨兵在
+ * 串口唯一出口 serial_putc_s 内做速率审计：单 tick（10ms）发出字节
+ * 超 FLD_TICK_LIMIT 即判定洪流——正常输出（zp 逐 MB 一行、hb 2s 一行）
+ * 单 tick 至多几十字节，余量百倍。命中即打 [fld] 现场（调用方 RIP、
+ * 任务号、tick），随后 xgate_blow 蓄意三重故障：reset_ctx 定案帧=
+ * 洪流现行 RIP，同时终结洪流提前收轮，int 日志不再膨胀。若洪流绕过
+ * 本出口（垃圾执行自备 out 指令直打端口），本哨兵不触发不误伤——
+ * 该情形交由端口位图陷阱另案。 */
+#define FLD_TICK_LIMIT 2048
 void serial_putc_s(char c) {
+    static u32 fld_tick = 0, fld_cnt = 0;
     if (!serial_ready) serial_init_once();
     g_serial_beat++;                        /* v1.89.25 [hb] 活动计数 */
+    /* v1.89.69 [fld] 速率审计（在写出前判定，防现场被洪流淹没） */
+    if (sys_ticks != fld_tick) { fld_tick = sys_ticks; fld_cnt = 0; }
+    static u8 fld_tripped;
+    if (++fld_cnt > FLD_TICK_LIMIT && !fld_tripped) {
+        fld_tripped = 1;                   /* 一次性闸门：[fld] 打印自身字符不再重入 */
+        void *ra = __builtin_return_address(0);
+        serial_puts("[fld] rip=0x"); serial_puthex64((unsigned long)ra);
+        serial_puts(" task="); serial_putint(sched_cur_task());
+        serial_puts(" t="); serial_putint((int)sys_ticks);
+        serial_puts("\n");
+        xgate_blow((u64)ra, 0);            /* noreturn：定案帧进 reset_ctx */
+    }
     while (!(inb(COM1_PORT + 5) & 0x20)) { }   /* 等发送保持寄存器空 */
     outb(COM1_PORT, (u8)c);
 }
