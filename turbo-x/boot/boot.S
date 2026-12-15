@@ -21,16 +21,46 @@ start:
     mov sp, 0x7C00
     mov [bootdrv], dl
 
-    ; --- 读 kernel.bin（LBA 1 起，64 扇区 = 32KB）到 0x0000:0x8000 ---
-    mov word [dap_count], 64
-    mov word [dap_seg], 0x0000
-    mov word [dap_off], 0x8000
-    mov dword [dap_lba], 1
-    mov si, dap
-    mov ah, 0x42
+    ; --- 查询驱动器几何（AH=08h），再用 CHS AH=02h 逐扇区读 kernel.bin ---
+    mov dl, [bootdrv]
+    mov ah, 0x08
+    int 0x13
+    jc disk_fail
+    ; CH = 最大柱面低 8 位，DH = 最大磁头，CL 低 6 位 = 每道扇区数
+    mov [geom_spt], cl
+    mov [geom_heads], dh
+
+    ; 从 LBA 1 起读 32 扇区（16KB）到 0x0000:0x8000
+    mov si, 1              ; 当前 LBA
+    mov di, 0x8000         ; 缓冲偏移
+    mov cx, 32             ; 剩余扇区
+.read_loop:
+    push cx
+    push si
+    ; LBA -> CHS：sect = (lba % spt)+1, head = (lba/spt) % heads, cyl = lba/(spt*heads)
+    mov ax, si
+    xor dx, dx
+    mov bl, [geom_spt]
+    div bl                 ; AL = lba/spt, AH = lba%spt
+    mov cl, ah
+    inc cl                 ; 扇区号（1 起）
+    xor ah, ah
+    mov dl, [geom_heads]
+    div dl                 ; AL = cyl, AH = head
+    mov dh, ah             ; 磁头
+    mov ch, al             ; 柱面低 8 位（QEMU 小镜像 <1024 柱面，高位为 0）
+    mov ax, 0x0201         ; AH=02 读，AL=1 扇区
+    mov bx, di             ; ES:BX = 缓冲
+    xor dx, dx
     mov dl, [bootdrv]
     int 0x13
     jc disk_fail
+    pop si
+    pop cx
+    add di, 512
+    inc si
+    dec cx
+    jnz .read_loop
 
     ; --- 页表放在低地址（16 位偏移可寻址）：PML4@0x1000 PDPT@0x2000 PD@0x3000 ---
     mov di, 0x1000
@@ -154,14 +184,9 @@ gdt_desc:
     dw gdt_end - gdt - 1
     dd gdt
 
-dap:
-    dw 0x10
-dap_count: dw 0
-dap_off:   dw 0
-dap_seg:   dw 0
-dap_lba:   dq 0
-
-bootdrv db 0
+geom_spt   db 0
+geom_heads db 0
+bootdrv    db 0
 
 times 510 - ($ - $$) db 0
 dw 0xAA55

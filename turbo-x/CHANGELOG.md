@@ -7,7 +7,7 @@
 V0.3–V0.8 一直只过编译、从未真正启动；本版补上引导链并在 QEMU TCG 下完成真实启动回归。
 
 - **新增 `boot/boot.S`**：512 字节 BIOS 第一阶段引导扇区。
-  - INT 13h AH=42h 把 kernel.bin 从 LBA 1 读到 0x0000:0x8000（沿用旧项目 v1.89.37 在 QEMU TCG 验证过的读盘写法）。
+  - 先用 INT 13h AH=08h 查驱动器几何，再用 CHS AH=02h 逐扇区把 kernel.bin 从 LBA 1 读到 0x0000:0x8000（32 扇区/16KB）。AH=42h 扩展读在部分 SeaBIOS/提取环境返回 0x0E，CHS 逐扇区读兼容性更好。
   - 建恒等映射页表（PML4@0x1000 / PDPT@0x2000 / PD@0x3000，64 个 2MB 大页覆盖 0–128MB），开 PAE、EFER.LME、CR0.PG|PE 进长模式，远跳 0x08:long_mode。
   - 长模式下把内核从 0x8000 拷到链接地址 0x4000000，跳转 entry64_c。
   - 读盘失败时把 AH 错误码以十六进制打到 VGA。
@@ -23,7 +23,7 @@ V0.3–V0.8 一直只过编译、从未真正启动；本版补上引导链并�
 
 - freestanding `-m64` 编译链接无警告（`-Wall -Wextra` 亦无告警），产物 ELF64 x86-64，BSS 红线通过；`build/` 不进 Git。
 - QEMU TCG（core2duo、128M、无 KVM）启动 12 秒：引导扇区读盘、进长模式、内核打印 V0.9 横幅、分页/W^X 激活、进入 shell；`-d int` 统计 1172 次 IRQ0（约 100Hz）投递，零 `check_exception`、零 #GP/#DF。
-- 镜像按 IDE 硬盘启动（SeaBIOS 软盘 AH=42h 返回 0x0E，故用 `-drive format=raw` 而非 `-if=floppy`）。
+- 镜像按 IDE 硬盘启动（`-drive file=floppy.img,format=raw,if=ide -boot c`）；软盘 SeaBIOS 模拟下 AH=42h 会返回 0x0E，CHS AH=02h 在 IDE 与软盘上都能读。本轮在提取版 QEMU 6.2.0 复跑：横幅/分页/W^X 正常，`xhg_ticks` 持续递增（约 4300 拍/10s），零 `check_exception`。
 
 ### 尚未完成
 
