@@ -187,10 +187,15 @@ u64 task_preempt(struct xhg_frame *frame)
     return tasks[next].rsp;
 }
 
-/* IRQ0 entry: count the tick, acknowledge the PIC, then preempt if due. */
+/* IRQ0 entry: count the tick, acknowledge the PIC, then preempt if due.
+ * V1.1: when a ring-3 user process is running, route to uproc_preempt so the
+ * tick can switch user processes (CR3 + ring-3 frame); otherwise use the
+ * kernel-task preempt path. */
 u64 irq_tick_handler(struct xhg_frame *frame)
 {
     timer_tick();
+    if (uproc_is_running())
+        return uproc_preempt(frame);
     return task_preempt(frame);
 }
 

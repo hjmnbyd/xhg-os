@@ -63,3 +63,27 @@ xhg_switch_full:
     pop %r15
     add $16, %rsp           /* skip vector + error */
     iretq
+
+/* V1.1: enter the first user process. rdi = pointer to a saved ring-3 frame
+ * (r15..rax, vector, error, rip, cs, rflags, rsp, ss). Load it onto the stack
+ * and iretq into ring 3. */
+.globl xhg_iretq_frame
+xhg_iretq_frame:
+    mov %rdi, %rsp
+    pop %rax
+    pop %rbx
+    pop %rcx
+    pop %rdx
+    pop %rdi
+    pop %rsi
+    pop %rbp
+    pop %r8
+    pop %r9
+    pop %r10
+    pop %r11
+    pop %r12
+    pop %r13
+    pop %r14
+    pop %r15
+    add $16, %rsp          /* skip vector + error */
+    iretq

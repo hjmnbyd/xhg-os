@@ -1,5 +1,45 @@
 # XHG Turbo X 更新记录
 
+## V1.1 — 2026-12-15
+
+### ring-3 多任务与用户态抢占式调度
+
+V1.0 只能跑单个用户程序、exit 后停机；本版让多个 ring-3 程序各自拥有独立地址空间（独立 CR3），由 PIT tick 抢占式轮询调度，syscall exit/yield 也能切换进程。
+
+- **`kernel/uproc.c`（新增）**：用户进程管理。`struct uproc` 记录 pid、name、独立 PML4、用户栈、保存的 ring-3 帧、状态（FREE/READY/RUNNING/EXITED）、时间片与退出码；`uproc_create` 建独立地址空间、装载 ELF、映射用户栈并构造初始 ring-3 帧；`uproc_enter_first` 选首个 READY 进程切 CR3 进入；`uproc_preempt` 量子到期保存当前帧、选下一个 READY、切 CR3 返回新帧；`uproc_exit`/`uproc_yield` 走同一套切换路径；`uproc_list` 供 `uprocs` 命令查看。
+- **`kernel/vm.c`**：新增 `vm_create_user_space`（复制全局 PML4 非零项以共享内核映射）、`vm_map_user_in`（在指定 PML4 上走 PML4/PDPT/PD/PT，每级置 PTE_US，遇 2MB 大页自动拆分）、`vm_switch_cr3`；新增 per-process PML4 池与页表池，旧的单进程 `user_table_pool`/`alloc_table` 移除。
+- **`kernel/elf.c`**：新增 `elf_load_user_in(pml4, image, size)`，把 PT_LOAD 段映射进指定地址空间，其余与 V1.0 一致。
+- **`kernel/syscall.c`**：`xhg_syscall_entry` 返回切换帧；`exit` 在用户态调 `uproc_exit`（有下一进程则置切换帧，否则 `user_exited` 停机），`yield` 调 `uproc_yield`，`getpid` 返回 `uproc_current_pid`；`xhg_syscall` 增加帧参数以便 yield 保存当前帧。
+- **`kernel/proc.c`**：`irq_tick_handler` 在 `uproc_is_running()` 时路由到 `uproc_preempt`，否则走内核态 `task_preempt`。
+- **`kernel/isr.S`**：`xhg_syscall_common` 在 `xhg_syscall_entry` 返回非零帧指针时切栈到下一进程的保存帧，再 pop/iretq；`user_exited` 置位时调 `user_exit_halt`。
+- **`kernel/switch.S`**：新增 `xhg_iretq_frame`，直接用给定帧指针切栈并 iretq 进入首个用户进程。
+- **`kernel/user.c`**：重写为多用户演示，创建 u_a、u_b 两个进程后 `uproc_enter_first` + `xhg_iretq_frame`；`user_exit_halt` 打印全部退出码。
+- **`user/u_a.S`（新增）**：打印一行后 yield，重复 6 次后 exit。
+- **`user/u_b.S`（新增）**：打印一行后忙等不 yield，靠 tick 抢占，重复 6 次后 exit。
+- **`kernel/shell.c`**：新增 `uprocs` 命令查看用户进程；`run` 启动多用户演示。
+- **`boot/boot.S`**：读盘扇区数从 32（16KB）提到 64（32KB）。V1.1 内嵌两个用户 ELF 后 kernel.bin 增长到约 21KB，原 16KB 读盘缓冲只覆盖到 u_a，u_b 落在未读区域导致 ELF 魔数校验失败。
+- **`build.sh`**：编译 u_a/u_b 并各自 objcopy 内嵌为 blob，不再嵌单个 hello.elf。
+
+### 修复的两个关键 bug
+
+- **yield 不保存当前帧**：`uproc_yield` 原先只把当前进程置 READY 就切走，没有把 syscall 帧存回 `up[cur].frame`，导致切回时用的是初始帧（RIP 回到 `_start`、r12 复位），A 无限打印。改为 `uproc_yield(frame)` 先保存当前帧再切换。
+- **引导扇区读盘长度不足**：见上，32 扇区→64 扇区。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67444736 < 0x4500000）；`build/` 不进 Git。
+- QEMU TCG（core2duo、128M、无 KVM）实测：
+  - 协作式：A 打印一次后 yield，B 打印 6 次后 exit，A 恢复再打印 5 次后 exit，串口 `[user] all user processes exited code=0`，零 #GP/#PF/#DF。
+  - 抢占式：把 B 忙等拉长到 3000 万次，tick 量子到期后 A/B 交替打印（A、B、A、B…），各 6 次后全部 exit code=0，零异常。
+  - 干净镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 用户程序的文件读写、镜像内 MFS 布局。
+- spin 任务在真实 tick 下的抢占切换回归（内核态，V0.9 遗留）。
+- 用户 ELF 单段链接脚本（默认 ld 脚本会额外产生一个 0x6ffffffff000 的 ELF 头只读段，无害但可精简）。
+- 多用户进程的内存隔离加固（当前各进程独立 PML4，但内核共享映射仍可被用户态访问，后续可收紧）。
+
 ## V1.0 — 2026-12-15
 
 ### ELF64 段装载 + ring-3 用户态（int 0x80 系统调用）

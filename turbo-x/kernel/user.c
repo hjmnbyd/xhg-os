@@ -1,59 +1,38 @@
-/* V1.0: ring-3 user program launch.
+/* XHG Turbo X V1.1 — ring-3 multi-tasking launch.
  *
- * Loads the embedded user ELF (built from user/hello.S), maps its PT_LOAD
- * segments and a user stack, then iretq into ring 3. The user program invokes
- * int 0x80 for write/exit; exit halts in user_exit_halt.
+ * Loads the embedded user programs (u_a.elf, u_b.elf) into separate address
+ * spaces, creates user processes, and enters the first one via xhg_iretq_frame.
+ * The PIT tick and syscall exit/yield paths switch between them.
  */
 #include "xhg.h"
 
-/* Embedded user ELF blob produced by objcopy in build.sh. */
-extern const u8 _binary_hello_elf_start[];
-extern const u8 _binary_hello_elf_end[];
+/* Embedded user ELF blobs produced by objcopy in build.sh. */
+extern const u8 _binary_u_a_elf_start[];
+extern const u8 _binary_u_a_elf_end[];
+extern const u8 _binary_u_b_elf_start[];
+extern const u8 _binary_u_b_elf_end[];
 
-#define USER_STACK_VADDR 0x700000100000ULL
-#define USER_STACK_PAGES 1
-
-static void print_hex(u64 v)
+/* Called from the int 0x80 stub after the last user process exits. */
+void user_exit_halt(void)
 {
-    char tmp[17];
+    console_puts("\n[user] all user processes exited code=");
+    char tmp[12];
     i32 n = 0;
-    if (v == 0) {
-        console_putc('0');
-        return;
-    }
-    while (v) {
-        tmp[n++] = "0123456789abcdef"[v & 0xF];
-        v >>= 4;
-    }
-    while (n > 0)
-        console_putc(tmp[--n]);
-}
-
-static void print_dec(i64 v)
-{
-    char tmp[24];
-    i32 n = 0;
+    i64 v = xhg_exit_code;
     if (v < 0) {
         console_putc('-');
         v = -v;
     }
     if (v == 0) {
         console_putc('0');
-        return;
+    } else {
+        while (v) {
+            tmp[n++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        while (n > 0)
+            console_putc(tmp[--n]);
     }
-    while (v) {
-        tmp[n++] = (char)('0' + v % 10);
-        v /= 10;
-    }
-    while (n > 0)
-        console_putc(tmp[--n]);
-}
-
-/* Called from the int 0x80 stub after the user program calls exit. */
-void user_exit_halt(void)
-{
-    console_puts("\n[user] exited code=");
-    print_dec(xhg_exit_code);
     console_puts("\n");
     for (;;)
         asm volatile("hlt");
@@ -61,44 +40,40 @@ void user_exit_halt(void)
 
 void user_launch(void)
 {
-    user_exited = 0;
+    uproc_init();
 
-    u64 size = (u64)_binary_hello_elf_end - (u64)_binary_hello_elf_start;
-    u64 entry = elf_load_user(_binary_hello_elf_start, size);
-    if (entry == 0 || entry > 0x00007FFFFFFFFFFFULL) {
-        console_puts("user load failed: ");
-        print_dec((i64)entry);
-        console_puts("\n");
+    u64 a_size = (u64)_binary_u_a_elf_end - (u64)_binary_u_a_elf_start;
+    i32 pa = uproc_create("u_a", _binary_u_a_elf_start, a_size);
+    if (pa < 0) {
+        console_puts("u_a create failed: ");
+        console_puts("?\n");
         return;
     }
 
-    u64 stack_phys = vm_alloc_phys(USER_STACK_PAGES);
-    if (!stack_phys) {
-        console_puts("user stack alloc failed\n");
+    u64 b_size = (u64)_binary_u_b_elf_end - (u64)_binary_u_b_elf_start;
+    i32 pb = uproc_create("u_b", _binary_u_b_elf_start, b_size);
+    if (pb < 0) {
+        console_puts("u_b create failed\n");
         return;
     }
-    i32 rc = vm_map_user(USER_STACK_VADDR, stack_phys, USER_STACK_PAGES,
-                         PTE_RW | PTE_XD);
-    if (rc != XHG_OK) {
-        console_puts("user stack map failed: ");
-        print_dec(rc);
-        console_puts("\n");
-        return;
-    }
-    u64 user_rsp = USER_STACK_VADDR + 4096;
 
-    console_puts("[user] entering ring3 at 0x");
-    print_hex(entry);
+    console_puts("[user] launched pid=");
+    char tmp[12];
+    i32 n = 0;
+    u64 v = (u64)pa;
+    while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
+    while (n > 0) console_putc(tmp[--n]);
+    console_puts(" and pid=");
+    n = 0;
+    v = (u64)pb;
+    while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
+    while (n > 0) console_putc(tmp[--n]);
     console_puts("\n");
 
-    /* Build the ring-3 interrupt frame and iretq. Stack low->high:
-     * rip, cs, rflags, rsp, ss; push in reverse order. */
-    asm volatile(
-        "push $0x23\n"          /* ss = user data (RPL3) */
-        "push %0\n"             /* rsp = user stack */
-        "push $0x202\n"         /* rflags: IF set */
-        "push $0x1B\n"          /* cs = user code (RPL3) */
-        "push %1\n"             /* rip = entry */
-        "iretq\n"
-        :: "r"(user_rsp), "r"(entry) : "memory");
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[user] no ready process\n");
+        return;
+    }
+    xhg_iretq_frame(frame);
 }

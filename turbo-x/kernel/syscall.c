@@ -16,8 +16,13 @@
 #include "xhg.h"
 
 /* V1.0: set when a ring-3 program calls exit; the int 0x80 stub halts instead
- * of returning to user mode. */
+ * of returning to user mode. V1.1: only set when no further user process can
+ * be scheduled. */
 volatile int user_exited = 0;
+
+/* V1.1: frame pointer to switch to after a user syscall (exit/yield); 0 means
+ * return to the same process. Set by xhg_syscall, consumed by isr_80 common. */
+u64 xhg_syscall_next_frame = 0;
 
 /* User address range for the V1.0 demo program (0x700000000000-0x700000200000). */
 #define USER_BASE 0x700000000000ULL
@@ -49,16 +54,29 @@ static u64 copy_version(char *dst, u64 cap)
     return len;
 }
 
-u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
+u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
 {
     (void)a3;
     (void)a4;
     (void)a5;
     (void)a6;
 
+    xhg_syscall_next_frame = 0;
+
     switch (nr) {
     case XHG_SYS_EXIT:
         xhg_exit_code = (i32)a1;
+        if (uproc_is_running()) {
+            /* V1.1: reap the user process and switch to the next READY one.
+             * If none remains, uproc_exit returns 0 and we halt. */
+            u64 frame = uproc_exit((i32)a1);
+            if (frame) {
+                xhg_syscall_next_frame = frame;
+                return XHG_OK;
+            }
+            user_exited = 1;
+            return XHG_OK;
+        }
         user_exited = 1;
         return XHG_OK;
 
@@ -76,6 +94,12 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
         return copy_version((char *)a1, a2);
 
     case XHG_SYS_YIELD:
+        if (uproc_is_running()) {
+            u64 frame = uproc_yield(f);
+            if (frame)
+                xhg_syscall_next_frame = frame;
+            return XHG_OK;
+        }
         return (u64)task_yield();
 
     case XHG_SYS_TICKS:
@@ -97,6 +121,8 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
         return (u64)vfs_close((i32)a1);
 
     case XHG_SYS_GETPID:
+        if (uproc_is_running())
+            return (u64)uproc_current_pid();
         return (u64)task_current_pid();
 
     default:
@@ -110,7 +136,8 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
 u64 xhg_syscall_entry(struct xhg_frame *f)
 {
     u64 nr = f->rax;
-    u64 ret = xhg_syscall(nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+    u64 ret = xhg_syscall(f, nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     f->rax = ret;
-    return ret;
+    /* V1.1: return the frame to switch to (exit/yield), or 0 to stay. */
+    return xhg_syscall_next_frame;
 }

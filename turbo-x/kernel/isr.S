@@ -171,14 +171,22 @@ xhg_syscall_common:
     mov %rsp, %rdi
     call xhg_syscall_entry
 
-    /* xhg_syscall_entry already wrote the result into the saved rax slot;
-     * pop %rax below reloads it. Check exit before restoring. */
-    movq user_exited(%rip), %rax
+    /* xhg_syscall_entry returns the next frame pointer in rax (0 = stay).
+     * If non-zero, switch the stack to the next user process's saved frame
+     * before restoring; the iretq then resumes that process in ring 3. */
     test %rax, %rax
     jz .sysret80
-    call user_exit_halt
+    mov %rax, %rsp
 
 .sysret80:
+    /* Check exit: when no further user process remains, halt instead of
+     * returning to the exited context. */
+    movq user_exited(%rip), %rax
+    test %rax, %rax
+    jz .sysret80_pop
+    call user_exit_halt
+
+.sysret80_pop:
     pop %rax
     pop %rbx
     pop %rcx

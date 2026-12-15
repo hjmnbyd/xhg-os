@@ -110,3 +110,64 @@ u64 elf_load_user(const void *image, u64 size)
 
     return entry;
 }
+
+/* V1.1: load a user ELF into a specific process address space (pml4_phys).
+ * Same segment parsing as elf_load_user, but maps into the given PML4. */
+u64 elf_load_user_in(u64 pml4_phys, const void *image, u64 size)
+{
+    if (!image || size < 64 || !pml4_phys)
+        return (u64)XHG_EFAULT;
+
+    const u8 *h = (const u8 *)image;
+    if (h[0] != 0x7F || h[1] != 'E' || h[2] != 'L' || h[3] != 'F')
+        return (u64)XHG_EFAULT;
+    if (h[4] != 2)
+        return (u64)XHG_EFAULT;
+
+    u16 machine;
+    xhg_memcpy(&machine, h + 18, sizeof(machine));
+    if (machine != 62)
+        return (u64)XHG_EFAULT;
+
+    u64 entry;
+    xhg_memcpy(&entry, h + EHDR_E_ENTRY, sizeof(entry));
+
+    u64 phoff;
+    u16 phentsize, phnum;
+    xhg_memcpy(&phoff, h + EHDR_E_PHOFF, sizeof(phoff));
+    xhg_memcpy(&phentsize, h + EHDR_E_PHENT, sizeof(phentsize));
+    xhg_memcpy(&phnum, h + EHDR_E_PHNUM, sizeof(phnum));
+
+    if (phentsize < sizeof(struct elf64_phdr) || phnum == 0)
+        return (u64)XHG_EFAULT;
+
+    for (u16 i = 0; i < phnum; i++) {
+        const struct elf64_phdr *ph =
+            (const struct elf64_phdr *)(h + phoff + (u64)i * phentsize);
+        if (ph->p_type != PT_LOAD)
+            continue;
+
+        u64 pages = (ph->p_memsz + 4095) / 4096;
+        u64 phys = vm_alloc_phys(pages);
+        if (!phys)
+            return (u64)XHG_ENOMEM;
+
+        u32 flags = 0;
+        if (ph->p_flags & 2) flags |= PTE_RW;
+        if (!(ph->p_flags & 1)) flags |= PTE_XD;
+        i32 rc = vm_map_user_in(pml4_phys, ph->p_vaddr, phys, pages, flags);
+        if (rc != XHG_OK)
+            return (u64)rc;
+
+        u8 *dst = (u8 *)phys;
+        if (ph->p_filesz > 0) {
+            if (ph->p_offset + ph->p_filesz > size)
+                return (u64)XHG_EFAULT;
+            xhg_memcpy(dst, h + ph->p_offset, ph->p_filesz);
+        }
+        for (u64 k = ph->p_filesz; k < ph->p_memsz; k++)
+            dst[k] = 0;
+    }
+
+    return entry;
+}

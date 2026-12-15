@@ -17,9 +17,12 @@ static u64 pdpt[512] __attribute__((aligned(4096)));
 static u64 pd[512]  __attribute__((aligned(4096)));
 static u64 pt_kern[512] __attribute__((aligned(4096)));
 
-/* V1.0: small pool of page tables for user-space mappings. */
-static u64 user_table_pool[16][512] __attribute__((aligned(4096)));
-static u32 user_table_used;
+/* V1.1: per-process PML4 pools and per-space page-table pool. */
+#define USER_PML4_POOL 4
+static u64 user_pml4_pool[USER_PML4_POOL][512] __attribute__((aligned(4096)));
+static u32 user_pml4_used;
+static u64 user_table_pool2[32][512] __attribute__((aligned(4096)));
+static u32 user_table2_used;
 
 /* V1.0: physical page bump allocator for user segments. The region 0x1000000
  * (16 MB) is identity-mapped and free; the kernel can copy into it directly. */
@@ -27,11 +30,12 @@ static u32 user_table_used;
 #define USER_PHYS_PAGES 64
 static u64 user_phys_next;
 
-static u64 *alloc_table(void)
+/* V1.1: page-table allocator for per-process user address spaces. */
+static u64 *alloc_table2(void)
 {
-    if (user_table_used >= 16)
+    if (user_table2_used >= 32)
         return 0;
-    u64 *t = user_table_pool[user_table_used++];
+    u64 *t = user_table_pool2[user_table2_used++];
     for (u32 i = 0; i < 512; i++)
         t[i] = 0;
     return t;
@@ -121,14 +125,32 @@ i32 vm_map_region(u64 virt, u64 phys, u64 pages, u32 flags)
     return XHG_OK;
 }
 
-/* V1.0: map a user virtual region with U/S set. Walks/creates PML4/PDPT/PD/PT
- * as needed and splits an existing 2 MB large page when the target falls in
- * one. flags: PTE_RW (writable), PTE_XD (non-executable); PTE_P|PTE_US always. */
-i32 vm_map_user(u64 virt, u64 phys, u64 pages, u64 flags)
+/* V1.1: allocate a fresh PML4 for a user process and copy the kernel-shared
+ * entries from the global pml4 so kernel code/data and the syscall stack stay
+ * reachable after CR3 switch. Returns the PML4 physical address, or 0. */
+u64 vm_create_user_space(void)
 {
-    if ((virt & 0xFFF) || (phys & 0xFFF) || pages == 0)
+    if (user_pml4_used >= USER_PML4_POOL)
+        return 0;
+    u64 *newp = user_pml4_pool[user_pml4_used++];
+    for (u32 i = 0; i < 512; i++)
+        newp[i] = 0;
+    for (u32 i = 0; i < 512; i++) {
+        if (pml4[i])
+            newp[i] = pml4[i];
+    }
+    return (u64)newp;
+}
+
+/* V1.1: map a user virtual region into a specific PML4. Walks/creates
+ * PML4/PDPT/PD/PT as needed and splits an existing 2 MB large page.
+ * flags: PTE_RW (writable), PTE_XD (non-executable); PTE_P|PTE_US always. */
+i32 vm_map_user_in(u64 pml4_phys, u64 virt, u64 phys, u64 pages, u64 flags)
+{
+    if ((virt & 0xFFF) || (phys & 0xFFF) || pages == 0 || !pml4_phys)
         return XHG_EINVAL;
 
+    u64 *pml4p = (u64 *)pml4_phys;
     u64 pml4i = (virt >> 39) & 0x1FF;
     u64 pdpti = (virt >> 30) & 0x1FF;
     u64 pdi   = (virt >> 21) & 0x1FF;
@@ -136,25 +158,25 @@ i32 vm_map_user(u64 virt, u64 phys, u64 pages, u64 flags)
 
     /* Every level of the walk must carry U/S for ring-3 access; a supervisor
      * entry at PML4/PDPT/PD blocks user access even if the PTE has U/S. */
-    if (!pml4[pml4i]) {
-        u64 *p = alloc_table();
+    if (!pml4p[pml4i]) {
+        u64 *p = alloc_table2();
         if (!p) return XHG_ENOMEM;
-        pml4[pml4i] = (u64)p | PTE_P | PTE_RW | PTE_US;
+        pml4p[pml4i] = (u64)p | PTE_P | PTE_RW | PTE_US;
     }
-    u64 *pdpt = (u64 *)(pml4[pml4i] & ~0xFFFULL);
+    u64 *pdpt = (u64 *)(pml4p[pml4i] & ~0xFFFULL);
     if (!pdpt[pdpti]) {
-        u64 *p = alloc_table();
+        u64 *p = alloc_table2();
         if (!p) return XHG_ENOMEM;
         pdpt[pdpti] = (u64)p | PTE_P | PTE_RW | PTE_US;
     }
     u64 *pd = (u64 *)(pdpt[pdpti] & ~0xFFFULL);
     if (!pd[pdi]) {
-        u64 *p = alloc_table();
+        u64 *p = alloc_table2();
         if (!p) return XHG_ENOMEM;
         pd[pdi] = (u64)p | PTE_P | PTE_RW | PTE_US;
     } else if (pd[pdi] & PTE_PS) {
         /* Split the 2 MB large page into a 4 KB PT, identity-mapping it. */
-        u64 *pt = alloc_table();
+        u64 *pt = alloc_table2();
         if (!pt) return XHG_ENOMEM;
         u64 base = pdi * MB2;
         for (u32 i = 0; i < 512; i++)
@@ -169,6 +191,19 @@ i32 vm_map_user(u64 virt, u64 phys, u64 pages, u64 flags)
         pt[pti + i] = (phys + i * PAGE4K) | f;
     }
     return XHG_OK;
+}
+
+/* V1.1: switch CR3 to a user process address space. */
+void vm_switch_cr3(u64 pml4_phys)
+{
+    asm volatile("mov %0, %%cr3" :: "r"(pml4_phys) : "memory");
+}
+
+/* V1.0: map a user virtual region into the global pml4 (legacy single-process
+ * path). Delegates to vm_map_user_in. */
+i32 vm_map_user(u64 virt, u64 phys, u64 pages, u64 flags)
+{
+    return vm_map_user_in((u64)&pml4, virt, phys, pages, flags);
 }
 
 u64 vm_get_cr3(void)

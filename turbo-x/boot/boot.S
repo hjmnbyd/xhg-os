@@ -30,10 +30,10 @@ start:
     mov [geom_spt], cl
     mov [geom_heads], dh
 
-    ; 从 LBA 1 起读 32 扇区（16KB）到 0x0000:0x8000
+    ; 从 LBA 1 起读 64 扇区（32KB）到 0x0000:0x8000，覆盖整个 kernel.bin
     mov si, 1              ; 当前 LBA
     mov di, 0x8000         ; 缓冲偏移
-    mov cx, 32             ; 剩余扇区
+    mov cx, 64             ; 剩余扇区
 .read_loop:
     push cx
     push si

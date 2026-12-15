@@ -25,11 +25,17 @@ for f in kernel/*.c; do
     "$CC" $CFLAGS -c "$f" -o "build/$base.o"
 done
 
-echo "[4b/6] Building embedded ring-3 user program..."
-"$CC" $CFLAGS -c user/hello.S -o build/hello.o
-ld -Ttext=0x700000000000 -o build/hello.elf build/hello.o
-# Embed the full ELF file (header + program headers), not the raw segment bytes.
-( cd build && objcopy -I binary -O elf64-x86-64 hello.elf hello_blob.o )
+echo "[4b/6] Building embedded ring-3 user programs..."
+mkdir -p build/user
+for u in u_a u_b; do
+    "$CC" $CFLAGS -c user/$u.S -o build/user/$u.o
+    ld -Ttext=0x700000000000 -o build/user/$u.elf build/user/$u.o
+    # Embed the full ELF file (header + program headers), not the raw segment bytes.
+    # Run objcopy from build/user so the symbol is _binary_<u>_elf_start; the
+    # blob object lands in build/ for the kernel link, while the raw user .o
+    # stays in build/user/ and is not linked into the kernel.
+    ( cd build/user && objcopy -I binary -O elf64-x86-64 $u.elf ../${u}_blob.o )
+done
 
 echo "[5/6] Linking kernel..."
 ld -T kernel/link.ld --gc-sections \

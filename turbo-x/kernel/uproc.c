@@ -1,0 +1,264 @@
+/* XHG Turbo X V1.1 — ring-3 multi-tasking.
+ *
+ * Each user process owns its own PML4 (address space), user stack and a saved
+ * ring-3 interrupt frame. The PIT tick preempts the running user process,
+ * saves its frame, picks the next READY process, switches CR3 and returns the
+ * next frame pointer for the IRQ epilogue to iretq into. Syscall exit/yield
+ * use the same switch path.
+ *
+ * Frame layout (matches struct xhg_frame):
+ *   [0..14] rax,rbx,rcx,rdx,rdi,rsi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
+ *   [15] vector, [16] error, [17] rip, [18] cs, [19] rflags, [20] rsp, [21] ss
+ */
+#include "xhg.h"
+
+#define UPROC_MAX        4
+#define UPROC_STACK_PAGES 1
+#define UPROC_STACK_VADDR 0x700000100000ULL
+#define UPROC_QUANTUM    10
+
+/* State values. */
+#define UPROC_FREE    0
+#define UPROC_READY   1
+#define UPROC_RUNNING 2
+#define UPROC_EXITED  3
+
+struct uproc {
+    u32  pid;
+    char name[16];
+    u64  pml4;
+    u64  stack_phys;
+    u64  stack_vaddr;
+    u64  frame[22];
+    u32  state;
+    u32  quantum;
+    i32  exit_code;
+};
+
+static struct uproc up[UPROC_MAX];
+static i32 up_current = -1;
+static u32 up_next_pid = 1;
+
+void uproc_init(void)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        up[i].pid = 0;
+        up[i].pml4 = 0;
+        up[i].stack_phys = 0;
+        up[i].stack_vaddr = 0;
+        up[i].state = UPROC_FREE;
+        up[i].quantum = 0;
+        up[i].exit_code = 0;
+        xhg_strncpy(up[i].name, "uproc", sizeof(up[i].name));
+        for (u32 r = 0; r < 22; r++)
+            up[i].frame[r] = 0;
+    }
+    up_current = -1;
+    up_next_pid = 1;
+}
+
+/* Round-robin pick the next READY process starting after up_current.
+ * Returns index, or -1 if none. */
+static i32 uproc_pick_next(void)
+{
+    for (u32 k = 1; k <= UPROC_MAX; k++) {
+        i32 idx = (up_current + k) % UPROC_MAX;
+        if (up[idx].state == UPROC_READY)
+            return idx;
+    }
+    return -1;
+}
+
+i32 uproc_create(const char *name, const void *image, u64 size)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        if (up[i].state != UPROC_FREE)
+            continue;
+
+        u64 pml4 = vm_create_user_space();
+        if (!pml4)
+            return XHG_ENOMEM;
+
+        u64 entry = elf_load_user_in(pml4, image, size);
+        if (entry == 0 || entry > 0x00007FFFFFFFFFFFULL)
+            return XHG_EFAULT;
+
+        u64 sp = vm_alloc_phys(UPROC_STACK_PAGES);
+        if (!sp)
+            return XHG_ENOMEM;
+        if (vm_map_user_in(pml4, UPROC_STACK_VADDR, sp, UPROC_STACK_PAGES,
+                           PTE_RW | PTE_XD) != XHG_OK)
+            return XHG_ENOMEM;
+
+        up[i].pid = up_next_pid++;
+        xhg_strncpy(up[i].name, name, sizeof(up[i].name));
+        up[i].pml4 = pml4;
+        up[i].stack_phys = sp;
+        up[i].stack_vaddr = UPROC_STACK_VADDR;
+        up[i].state = UPROC_READY;
+        up[i].quantum = UPROC_QUANTUM;
+        up[i].exit_code = 0;
+
+        /* Build the initial ring-3 frame. */
+        u64 *f = up[i].frame;
+        for (u32 r = 0; r < 15; r++)
+            f[r] = 0;
+        f[15] = 0;                       /* vector */
+        f[16] = 0;                       /* error */
+        f[17] = entry;                   /* rip */
+        f[18] = 0x1B;                    /* cs = user code (RPL3) */
+        f[19] = 0x202;                   /* rflags: IF set */
+        f[20] = UPROC_STACK_VADDR + 4096;/* rsp */
+        f[21] = 0x23;                    /* ss = user data (RPL3) */
+        return (i32)up[i].pid;
+    }
+    return XHG_ERANGE;
+}
+
+/* Pick the first READY process, switch CR3, mark running, return its frame.
+ * Called from the shell `run` path to enter ring 3. Returns 0 if none. */
+u64 uproc_enter_first(void)
+{
+    i32 next = uproc_pick_next();
+    if (next < 0)
+        return 0;
+    up_current = next;
+    up[next].state = UPROC_RUNNING;
+    up[next].quantum = UPROC_QUANTUM;
+    vm_switch_cr3(up[next].pml4);
+    return (u64)up[next].frame;
+}
+
+/* Save the current user frame, pick the next READY process, switch CR3 and
+ * return its frame pointer for the IRQ epilogue. Returns 0 to stay. */
+u64 uproc_preempt(struct xhg_frame *frame)
+{
+    if (up_current < 0 || up[up_current].state != UPROC_RUNNING)
+        return 0;
+
+    if (up[up_current].quantum > 0) {
+        up[up_current].quantum--;
+        return 0;
+    }
+
+    /* Quantum expired: save the IRQ frame into the process buffer. */
+    for (u32 r = 0; r < 22; r++)
+        up[up_current].frame[r] = ((u64 *)frame)[r];
+    up[up_current].state = UPROC_READY;
+
+    i32 next = uproc_pick_next();
+    if (next < 0) {
+        up[up_current].state = UPROC_RUNNING;
+        up[up_current].quantum = UPROC_QUANTUM;
+        return 0;
+    }
+
+    up_current = next;
+    up[next].state = UPROC_RUNNING;
+    up[next].quantum = UPROC_QUANTUM;
+    vm_switch_cr3(up[next].pml4);
+    return (u64)up[next].frame;
+}
+
+/* Mark the current user process exited, pick the next READY, switch CR3 and
+ * return its frame pointer. Returns 0 when no process remains. */
+u64 uproc_exit(i32 code)
+{
+    if (up_current < 0)
+        return 0;
+    up[up_current].exit_code = code;
+    up[up_current].state = UPROC_EXITED;
+
+    i32 next = uproc_pick_next();
+    if (next < 0) {
+        up_current = -1;
+        return 0;
+    }
+    up_current = next;
+    up[next].state = UPROC_RUNNING;
+    up[next].quantum = UPROC_QUANTUM;
+    vm_switch_cr3(up[next].pml4);
+    return (u64)up[next].frame;
+}
+
+/* Cooperative yield: save the current frame, put it back to READY and switch
+ * to the next. Returns the next process's frame pointer, or 0 to stay. */
+u64 uproc_yield(struct xhg_frame *frame)
+{
+    if (up_current < 0)
+        return 0;
+
+    /* Save the current syscall frame so we can resume it later. */
+    for (u32 r = 0; r < 22; r++)
+        up[up_current].frame[r] = ((u64 *)frame)[r];
+    up[up_current].state = UPROC_READY;
+
+    i32 next = uproc_pick_next();
+    if (next < 0) {
+        up[up_current].state = UPROC_RUNNING;
+        return 0;
+    }
+    up_current = next;
+    up[next].state = UPROC_RUNNING;
+    up[next].quantum = UPROC_QUANTUM;
+    vm_switch_cr3(up[next].pml4);
+    return (u64)up[next].frame;
+}
+
+i32 uproc_current_pid(void)
+{
+    if (up_current < 0)
+        return 0;
+    return (i32)up[up_current].pid;
+}
+
+i32 uproc_is_running(void)
+{
+    return (up_current >= 0 && up[up_current].state == UPROC_RUNNING) ? 1 : 0;
+}
+
+static const char *uproc_state_name(u32 s)
+{
+    switch (s) {
+    case UPROC_READY:   return "ready";
+    case UPROC_RUNNING: return "running";
+    case UPROC_EXITED:  return "exited";
+    default:            return "free";
+    }
+}
+
+void uproc_list(void)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        if (up[i].state == UPROC_FREE)
+            continue;
+        console_puts("pid=");
+        char tmp[12];
+        u64 v = up[i].pid;
+        i32 n = 0;
+        while (v) {
+            tmp[n++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        while (n > 0)
+            console_putc(tmp[--n]);
+        console_puts(" name=");
+        console_puts(up[i].name);
+        console_puts(" state=");
+        console_puts(uproc_state_name(up[i].state));
+        console_puts(" quantum=");
+        v = up[i].quantum;
+        n = 0;
+        if (v == 0) {
+            console_putc('0');
+        } else {
+            while (v) {
+                tmp[n++] = (char)('0' + v % 10);
+                v /= 10;
+            }
+            while (n > 0)
+                console_putc(tmp[--n]);
+        }
+        console_puts("\n");
+    }
+}

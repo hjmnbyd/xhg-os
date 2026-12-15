@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 0
-#define XHG_VERSION_STRING "XHG Turbo X V1.0"
+#define XHG_VERSION_MINOR 1
+#define XHG_VERSION_STRING "XHG Turbo X V1.1"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -97,6 +97,10 @@ i32  vm_map_user(u64 virt, u64 phys, u64 pages, u64 flags);
 u64  vm_alloc_phys(u64 pages);
 u64  vm_get_cr3(void);
 void vm_print_status(void);
+/* V1.1: per-process user address spaces. */
+u64  vm_create_user_space(void);
+i32  vm_map_user_in(u64 pml4_phys, u64 virt, u64 phys, u64 pages, u64 flags);
+void vm_switch_cr3(u64 pml4_phys);
 
 /* proc.c */
 struct xhg_frame;
@@ -148,18 +152,34 @@ void vfs_list(void);
 /* elf.c */
 u64  elf_load(const void *image, u64 size);
 u64  elf_load_user(const void *image, u64 size);
+u64  elf_load_user_in(u64 pml4_phys, const void *image, u64 size);
 
 /* user.c */
 void user_launch(void);
 void user_exit_halt(void);
 
+/* uproc.c — V1.1 ring-3 multi-tasking */
+void uproc_init(void);
+i32  uproc_create(const char *name, const void *image, u64 size);
+u64  uproc_enter_first(void);   /* pick first READY, switch CR3, return frame ptr */
+u64  uproc_preempt(struct xhg_frame *frame);
+u64  uproc_exit(i32 code);
+u64  uproc_yield(struct xhg_frame *frame);
+i32  uproc_current_pid(void);
+i32  uproc_is_running(void);
+void uproc_list(void);
+
+/* switch.S: load a saved frame and iretq (used to enter the first user task). */
+void xhg_iretq_frame(u64 frame_ptr);
+
 /* shell.c */
 void shell_run_line(const char *line);
 
 /* syscall.c */
-u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);
+u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);
 u64 xhg_syscall_entry(struct xhg_frame *f);
 extern volatile int user_exited;
+extern u64 xhg_syscall_next_frame;
 
 /* main.c */
 extern volatile u64 xhg_ticks;
