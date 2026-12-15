@@ -1,18 +1,30 @@
-/* VFS wrapper around the MFS skeleton. File descriptors are MFS index + 1. */
+/* VFS wrapper around the MFS skeleton. File descriptors are MFS index + 1.
+ * V1.2: open() honors O_CREAT and returns XHG_ENOENT for a missing file;
+ * write() is wired to the user FWRITE syscall. */
 #include "xhg.h"
 
 i32 mfs_create(const char *path);
+i32 mfs_lookup(const char *path);
 i32 mfs_read(i32 fd, void *buf, u64 len);
 i32 mfs_write(i32 fd, const void *buf, u64 len);
 void mfs_list(void);
 
 i32 vfs_open(const char *path, u32 flags)
 {
-    (void)flags;
-    i32 fd = mfs_create(path);
-    if (fd < 0)
-        return fd;
-    return fd + 1;
+    if (!path)
+        return XHG_EFAULT;
+
+    i32 idx = mfs_lookup(path);
+    if (idx >= 0)
+        return idx + 1;
+
+    if (flags & XHG_O_CREAT) {
+        i32 created = mfs_create(path);
+        if (created < 0)
+            return created;
+        return created + 1;
+    }
+    return XHG_ENOENT;
 }
 
 i32 vfs_read(i32 fd, void *buf, u64 len)

@@ -16,13 +16,13 @@ static void print_boot_info(void)
 
 void kmain(void)
 {
+    console_init();
     gdt_init();
     idt_init();
     mm_init();
     vm_init();
     tasks_init();
 
-    console_init();
     print_boot_info();
     timer_init();
     shell_run_line("help");

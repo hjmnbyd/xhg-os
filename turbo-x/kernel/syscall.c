@@ -28,6 +28,17 @@ u64 xhg_syscall_next_frame = 0;
 #define USER_BASE 0x700000000000ULL
 #define USER_END  0x700000200000ULL
 
+/* V1.2: validate a user buffer [addr, addr+len) lies inside the mapped user
+ * region. The demo programs and their buffers all live in this range. */
+static int user_range_ok(u64 addr, u64 len)
+{
+    if (len == 0)
+        return 1;
+    if (addr < USER_BASE || addr + len > USER_END)
+        return 0;
+    return 1;
+}
+
 static u64 string_length(const char *s)
 {
     u64 n = 0;
@@ -111,11 +122,37 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
     case XHG_SYS_WAKE:
         return (u64)task_wake(a1);
 
-    case XHG_SYS_OPEN:
-        return (u64)vfs_open((const char *)a1, (u32)a2);
+    case XHG_SYS_OPEN: {
+        /* V1.2: validate the user path pointer byte-by-byte and copy it into
+         * a kernel buffer before touching the MFS. */
+        if (!user_range_ok(a1, 1))
+            return (u64)XHG_EFAULT;
+        char path[32];
+        u64 i = 0;
+        const char *up = (const char *)a1;
+        for (; i < sizeof(path) - 1; i++) {
+            if (!user_range_ok(a1 + i, 1))
+                return (u64)XHG_EFAULT;
+            path[i] = up[i];
+            if (path[i] == '\0')
+                break;
+        }
+        path[i] = '\0';
+        if (i == 0)
+            return (u64)XHG_EINVAL;
+        return (u64)vfs_open(path, (u32)a2);
+    }
 
-    case XHG_SYS_READ:
+    case XHG_SYS_READ: {
+        if (!user_range_ok(a2, a3))
+            return (u64)XHG_EFAULT;
         return (u64)vfs_read((i32)a1, (void *)a2, a3);
+    }
+
+    case XHG_SYS_FWRITE:
+        if (!user_range_ok(a2, a3))
+            return (u64)XHG_EFAULT;
+        return (u64)vfs_write((i32)a1, (const void *)a2, a3);
 
     case XHG_SYS_CLOSE:
         return (u64)vfs_close((i32)a1);

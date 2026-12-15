@@ -10,7 +10,8 @@ struct mfs_file {
 
 static struct mfs_file files[XHG_MAX_FILES];
 
-static i32 find_file(const char *path)
+/* V1.2: look up an existing file by name; returns MFS index or -1. */
+i32 mfs_lookup(const char *path)
 {
     if (!path)
         return -1;
@@ -25,7 +26,7 @@ i32 mfs_create(const char *path)
 {
     if (!path || xhg_strlen(path) == 0)
         return XHG_EINVAL;
-    if (find_file(path) >= 0)
+    if (mfs_lookup(path) >= 0)
         return XHG_OK;
 
     for (u32 i = 0; i < XHG_MAX_FILES; i++) {

@@ -11,6 +11,10 @@ extern const u8 _binary_u_a_elf_start[];
 extern const u8 _binary_u_a_elf_end[];
 extern const u8 _binary_u_b_elf_start[];
 extern const u8 _binary_u_b_elf_end[];
+extern const u8 _binary_u_c_elf_start[];
+extern const u8 _binary_u_c_elf_end[];
+extern const u8 _binary_u_d_elf_start[];
+extern const u8 _binary_u_d_elf_end[];
 
 /* Called from the int 0x80 stub after the last user process exits. */
 void user_exit_halt(void)
@@ -57,17 +61,31 @@ void user_launch(void)
         return;
     }
 
+    /* V1.2: file writer u_c and file reader u_d share the kernel MFS. */
+    u64 c_size = (u64)_binary_u_c_elf_end - (u64)_binary_u_c_elf_start;
+    i32 pc = uproc_create("u_c", _binary_u_c_elf_start, c_size);
+    if (pc < 0) {
+        console_puts("u_c create failed\n");
+        return;
+    }
+
+    u64 d_size = (u64)_binary_u_d_elf_end - (u64)_binary_u_d_elf_start;
+    i32 pd = uproc_create("u_d", _binary_u_d_elf_start, d_size);
+    if (pd < 0) {
+        console_puts("u_d create failed\n");
+        return;
+    }
+
     console_puts("[user] launched pid=");
     char tmp[12];
-    i32 n = 0;
-    u64 v = (u64)pa;
-    while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
-    while (n > 0) console_putc(tmp[--n]);
-    console_puts(" and pid=");
-    n = 0;
-    v = (u64)pb;
-    while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
-    while (n > 0) console_putc(tmp[--n]);
+    i32 pids[4] = { pa, pb, pc, pd };
+    for (int k = 0; k < 4; k++) {
+        if (k > 0) console_puts(", pid=");
+        i32 n = 0;
+        u64 v = (u64)pids[k];
+        while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
+        while (n > 0) console_putc(tmp[--n]);
+    }
     console_puts("\n");
 
     u64 frame = uproc_enter_first();

@@ -12,7 +12,7 @@
  */
 #include "xhg.h"
 
-#define UPROC_MAX        4
+#define UPROC_MAX        6
 #define UPROC_STACK_PAGES 1
 #define UPROC_STACK_VADDR 0x700000100000ULL
 #define UPROC_QUANTUM    10

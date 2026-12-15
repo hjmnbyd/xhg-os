@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 1
-#define XHG_VERSION_STRING "XHG Turbo X V1.1"
+#define XHG_VERSION_MINOR 2
+#define XHG_VERSION_STRING "XHG Turbo X V1.2"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -24,7 +24,8 @@ typedef enum {
     XHG_ENOSYS = -3,
     XHG_EPERM  = -4,
     XHG_ERANGE = -5,
-    XHG_ENOMEM = -6
+    XHG_ENOMEM = -6,
+    XHG_ENOENT = -7
 } xhg_err_t;
 
 /* Native XHG64 call numbers. These are not Linux call numbers. */
@@ -39,7 +40,14 @@ typedef enum {
 #define XHG_SYS_GETPID  9
 #define XHG_SYS_WAIT    10
 #define XHG_SYS_WAKE    11
-#define XHG_SYS_NR_MAX  XHG_SYS_WAKE
+#define XHG_SYS_FWRITE  12
+#define XHG_SYS_NR_MAX  XHG_SYS_FWRITE
+
+/* open() flags (native XHG64, not Linux). */
+#define XHG_O_RDONLY  0x00
+#define XHG_O_WRONLY  0x01
+#define XHG_O_RDWR    0x02
+#define XHG_O_CREAT   0x40
 
 #define XHG_HEAP_SIZE   (64 * 1024)
 #define XHG_MAX_TASKS   8

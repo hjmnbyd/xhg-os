@@ -27,7 +27,7 @@ done
 
 echo "[4b/6] Building embedded ring-3 user programs..."
 mkdir -p build/user
-for u in u_a u_b; do
+for u in u_a u_b u_c u_d; do
     "$CC" $CFLAGS -c user/$u.S -o build/user/$u.o
     ld -Ttext=0x700000000000 -o build/user/$u.elf build/user/$u.o
     # Embed the full ELF file (header + program headers), not the raw segment bytes.
