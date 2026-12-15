@@ -213,10 +213,49 @@ struct pf_frame {
     u64 ss;
 };
 
+/* ============================================================
+ * v1.89.79 [fbuf] 非串口取证缓冲区——伪象窗内取证路线三选一之 c。
+ * 78 系实证串口两类输出形态（probe_puts 字符串流/probe_putc 数字流）
+ * 窗内全吞（钥匙⑯），改纯 mov 写固定物理内存 0x180000（低 2MB 恒等
+ * 映射、UPT 0x10A000 之后、用户区 A 0x200000 之前空档，KASLR 窗
+ * 64~128MB 之外，128M/1G 均在），风暴后宿主侧 monitor pmemsave
+ * 回收——宿主直读 QEMU 进程内存，不经客户机任何读路径，读伪象
+ * 无从作用。每条 32B：seq+tag+16 字节数据+和校验，环形 127 条。
+ * 头部记 KASLR 基址 P（0x5810 信箱），宿主据 P 换算 fx_t_lit 物理
+ * 地址后可再 pmemsave 直读真实内存值，与 fbuf 记录的客户机 CPU
+ * 读值对比 = 读伪象终章判别（fbuf 脏+pmemsave 净=读路径实锤；
+ * 同脏=内存真被写）。
+ * ============================================================ */
+#define FX_FBUF   0x180000UL
+#define FBUF_MAGIC 0x31485546UL   /* "FUH1" LE */
+void fbuf_put(u32 tag, const void *src, u32 n) {
+    volatile u32 *hdr = (volatile u32 *)FX_FBUF;
+    if (hdr[0] != FBUF_MAGIC) {
+        hdr[0] = FBUF_MAGIC;
+        hdr[1] = 0;
+        hdr[2] = *(volatile u32 *)0x5810UL;   /* KASLR 基址 P 一次性入档 */
+    }
+    u32 cnt = hdr[1];
+    volatile u8 *rec = (volatile u8 *)(FX_FBUF + 16 + (u64)(cnt % 127) * 32);
+    const volatile u8 *s = (const volatile u8 *)src;
+    u32 sum = tag * 7u + n;
+    rec[0] = (u8)cnt; rec[1] = (u8)(cnt >> 8);
+    rec[2] = (u8)(cnt >> 16); rec[3] = (u8)(cnt >> 24);
+    rec[4] = (u8)tag;
+    for (u32 i = 0; i < n && i < 16; i++) { rec[8 + i] = s[i]; sum += s[i]; }
+    rec[24] = (u8)sum; rec[25] = (u8)(sum >> 8);
+    rec[26] = (u8)(sum >> 16); rec[27] = (u8)(sum >> 24);
+    hdr[1] = cnt + 1;   /* 计数最后写：半条记录不会被判读 */
+}
+
 void pf_handler(u64 *sp) {
     struct pf_frame *f = (struct pf_frame *)sp;
     u64 cr2;
     asm volatile("mov %%cr2, %0" : "=r"(cr2));
+
+    /* v1.89.79 [fbuf] 风暴拍 'S'：每个 #PF 进门先记 fx_t_lit 内存
+     * 读值（风暴 2 波/轮全经 pf_stub，环形留最后 127 拍）。 */
+    fbuf_put(0x53, fx_t_lit, 16);
 
     if ((f->err & 0x1) && (f->err & 0x2) &&          /* 写了只读页 */
         cr2 >= KERN_BASE && (u64)__ro_end > cr2) {
@@ -268,6 +307,8 @@ halt:
     {
         volatile const unsigned char *pbp = (volatile const unsigned char *)(u64)fx_t_lit;
         volatile u64 *plp = (volatile u64 *)(u64)fx_t_lit;
+        /* v1.89.79 [fbuf] 验尸前拍 'P'：与 [pfb] 串口拍同点，内存留档 */
+        fbuf_put(0x50, fx_t_lit, 16);
         probe_puts("[pfb] ");
         for (int i = 0; i < 16; i++) {
             unsigned v = pbp[i];

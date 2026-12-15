@@ -175,6 +175,17 @@ for rnd in range(1, ROUNDS + 1):
                                  else str(regs1).encode())
                     print(f'round {rnd}: FLOOD regs #{flood_caps} captured '
                           f'@+{i*3}s (+{sz-last_sz}B/3s)', flush=True)
+                    # v1.89.79 [fbuf] 窗内快照：洪流现行抓捕同步 pmemsave
+                    # 取证缓冲区（宿主直读客户机物理内存，不经串口）。
+                    try:
+                        # v1.89.79 04:23 班实锤：HMP 把「size 后跟 /绝对路径」
+                        # 的 '/' 当除号续算表达式（invalid char 't'），pmemsave
+                        # 必须 用相对路径（QEMU cwd=OS），文件落 OS/ff_case_logs。
+                        m.cmd(f'pmemsave 0x180000 4096 '
+                              f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_fbuf_win{flood_caps}.bin')
+                        time.sleep(0.4)
+                    except Exception as e:
+                        print(f'round {rnd}: fbuf win 抓取失败 {e!r}', flush=True)
                 except Exception as e:
                     print(f'round {rnd}: flood regs 抓取失败 {e!r}', flush=True)
             last_sz = sz
@@ -184,6 +195,38 @@ for rnd in range(1, ROUNDS + 1):
         if not rebooted and flood_caps < 3:
             print(f'round {rnd}: no reboot in window', flush=True)
         time.sleep(2)
+        print(f'round {rnd}: FBDBG pre-try', flush=True)
+        # v1.89.79 [fbuf] 轮末回收：pmemsave 取证缓冲区，据头内 KASLR
+        # 基址 P 换算 fx_t_lit 物理地址（= P + 0x343a8）再直读真实
+        # 内存 64B——fbuf 记录（客户机 CPU 读值）vs pmemsave 直读
+        # （QEMU 进程真实内存）对比 = 读伪象终章判别。
+        try:
+            _m2 = mon_with_retry(MON)
+            # 同上：HMP pmemsave 相对路径（QEMU cwd=OS），_fb 保绝对路径供宿主侧判存
+            _fbrel = f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_fbuf.bin'
+            _fb = f'{LOGS}/hunt{MEM}_{_runid_now}_{rnd}_fbuf.bin'
+            _m2.cmd(f'pmemsave 0x180000 4096 {_fbrel}')
+            time.sleep(0.6)
+            if os.path.exists(_fb):
+                import struct as _st
+                _d = open(_fb, 'rb').read(16)
+                if _d[0:4] == b'FUH1':
+                    _P = _st.unpack('<I', _d[8:12])[0]
+                    # fx_t_lit 物理偏移每班从符号表解析（v1.89.79 实锤
+                    # 硬编码 0x343a8 随 rodata 增长失效：79 系已是 0x344c8）
+                    _nm = subprocess.run(f'nm -n {OS}/kernel/kernel.elf | '
+                                         'grep " fx_t_lit"', shell=True,
+                                         capture_output=True, text=True).stdout
+                    _off = int(_nm.split()[0], 16) - 0x4000000 if _nm.strip() else 0x344c8
+                    _lit = _P + _off
+                    _m2.cmd(f'pmemsave {_lit:#x} 64 '
+                            f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_litreal.bin')
+                    time.sleep(0.4)
+                    print(f'round {rnd}: fbuf 回收 OK (KASLR P={_P:#x} lit_off={_off:#x})', flush=True)
+                else:
+                    print(f'round {rnd}: fbuf 魔数缺失（内核未写或未跑到位）', flush=True)
+        except Exception as e:
+            print(f'round {rnd}: fbuf 轮末回收失败 {e!r}', flush=True)
     except Exception as e:
         print(f'round {rnd}: DRIVER ERROR {e!r}（继续下一轮）', flush=True)
     finally:

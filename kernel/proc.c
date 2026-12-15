@@ -259,6 +259,7 @@ void proc_autopsy(void) {
      * 脏=位置/时刻因素；litb 净+lit 脏=u64 load 读法因素实锤。 */
     {
         volatile const unsigned char *lbp = (volatile const unsigned char *)(u64)fx_t_lit;
+        fbuf_put(0x4C, fx_t_lit, 16);   /* v1.89.79 [fbuf] 验尸中拍 'L'：与 [litb] 同点内存留档 */
         probe_puts("[litb] ");
         for (int i = 0; i < 16; i++) {
             unsigned v = lbp[i];
