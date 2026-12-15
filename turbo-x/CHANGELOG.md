@@ -1,5 +1,35 @@
 # XHG Turbo X 更新记录
 
+## V1.0 — 2026-12-15
+
+### ELF64 段装载 + ring-3 用户态（int 0x80 系统调用）
+
+V0.9 只在内核态跑通了启动与调度；本版第一次让程序真正进入 ring 3，用原生 int 0x80 系统调用完成一次 write + exit。
+
+- **`user/hello.S`（新增）**：ring-3 演示程序，链接在 `0x700000000000`，用 `int $0x80` 调 `write(2, "hello from ring3\n", 17)`，再 `exit(0)`。
+- **`kernel/elf.c`**：`elf_load_user` 解析 ELF64 程序头，对每个 `PT_LOAD` 用 `vm_alloc_phys` 分配物理页、`vm_map_user` 按段权限映射，拷贝文件字节并零填 bss，返回入口地址。
+- **`kernel/user.c`（新增）**：`user_launch` 加载内嵌的 hello.elf、映射用户栈（`0x700000100000`，1 页），构造 ring-3 中断帧（cs=0x1B、ss=0x23、rflags=0x202）后 `iretq` 进入用户态；`user_exit_halt` 在用户调用 exit 后停机。
+- **`kernel/syscall.c`**：新增 `user_exited` 标志与 `xhg_syscall_entry`，从保存帧取调用号和参数、分发后把结果写回 `rax`；`write` 对用户指针做 `USER_BASE/USER_END` 范围检查，`exit` 置位 `user_exited`。
+- **`kernel/isr.S`**：新增 `isr_80` / `xhg_syscall_common`，保存全帧后调 `xhg_syscall_entry`，若 `user_exited` 置位则调 `user_exit_halt`，否则 `iretq` 返回用户态。
+- **`kernel/idt.c`**：注册向量 `0x80`，DPL=3，允许 ring-3 触发。
+- **`kernel/gdt.c`**：新增 64 位 TSS 描述符（idx 5，占 16 字节）并 `ltr 0x28`，`rsp0` 指向专用 `syscall_stack`，让 ring-3 进内核时切到合法内核栈；`struct tss_block` 加 `packed`，修正 rsp0 被编译器插到偏移 8（硬件要求偏移 4）导致的 #GP。
+- **`kernel/vm.c`**：新增 `user_table_pool` 页表池、`vm_alloc_phys` 物理页 bump（基址 0x1000000，64 页）和 `vm_map_user`，走 PML4/PDPT/PD/PT 并在每一级置 PTE_US，遇 2MB 大页自动拆分。
+- **`kernel/xhg.h`**：`struct xhg_frame` 字段顺序改为与压栈一致（rax..r15、vector、error、rip、cs、rflags、rsp、ss）。此前结构体寄存器顺序与 isr.S 压栈顺序相反，导致 syscall 取参全部错位（f->rax 读到 r15、f->rdi 读到 r11），是 write 不生效、exit 路径异常的根因。
+- **`kernel/shell.c`**：新增 `run` 命令，从 shell 启动 ring-3 演示程序。
+- **`build.sh`**：编译 `user/hello.S` 链接为 hello.elf，用 objcopy 把完整 ELF 内嵌为 blob 供内核加载；`.gitignore` 改为忽略整个 `build/`。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告（`-Wall -Wextra` 亦无告警），产物 ELF64 x86-64，BSS 红线通过；`build/` 不进 Git。
+- QEMU TCG（core2duo、128M、无 KVM）实测：进入 ring 3 后串口打印 `hello from ring3`，随后 `[user] exited code=0`，零 #GP/#PF/#DF；干净镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- ring-3 多任务与用户态调度（当前只有单个演示程序，exit 后停机）。
+- 用户程序的文件读写、独立磁盘镜像的 MFS 布局。
+- spin 任务在真实 tick 下的抢占切换回归（V0.9 遗留）。
+- 用户 ELF 单段链接脚本（默认 ld 脚本会额外产生一个 0x6ffffffff000 的 ELF 头只读段，无害但可精简）。
+
 ## V0.9 — 2026-12-15
 
 ### BIOS 引导扇区 + 可启动镜像 + QEMU TCG 启动回归

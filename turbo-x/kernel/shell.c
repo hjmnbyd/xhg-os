@@ -50,7 +50,10 @@ void shell_run_line(const char *line)
         return;
 
     if (xhg_strcmp(line, "help") == 0) {
-        console_puts("Commands: help, version, ls, pginfo, tasks, spawn, spin, ticks, exit\n");
+        console_puts("Commands: help, version, ls, pginfo, tasks, spawn, spin, run, ticks, exit\n");
+    } else if (xhg_strcmp(line, "run") == 0) {
+        console_puts("launching ring-3 user program...\n");
+        user_launch();
     } else if (xhg_strcmp(line, "ticks") == 0) {
         console_puts("ticks=");
         print_dec(xhg_ticks);

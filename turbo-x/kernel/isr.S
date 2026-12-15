@@ -139,3 +139,60 @@ xhg_irq_common:
     pop %r15
     add $16, %rsp          /* skip vector + error */
     iretq
+
+/* V1.0: int 0x80 native syscall gate (DPL=3). Saves the full frame, calls
+ * xhg_syscall_entry (which extracts args from the frame and writes the result
+ * back into rax). If the user program called exit, user_exited is set and we
+ * halt instead of returning to ring 3; otherwise iretq back to user. */
+.globl isr_80
+isr_80:
+    push $0
+    push $0x80
+    jmp xhg_syscall_common
+
+.globl xhg_syscall_common
+xhg_syscall_common:
+    push %r15
+    push %r14
+    push %r13
+    push %r12
+    push %r11
+    push %r10
+    push %r9
+    push %r8
+    push %rbp
+    push %rsi
+    push %rdi
+    push %rdx
+    push %rcx
+    push %rbx
+    push %rax
+
+    mov %rsp, %rdi
+    call xhg_syscall_entry
+
+    /* xhg_syscall_entry already wrote the result into the saved rax slot;
+     * pop %rax below reloads it. Check exit before restoring. */
+    movq user_exited(%rip), %rax
+    test %rax, %rax
+    jz .sysret80
+    call user_exit_halt
+
+.sysret80:
+    pop %rax
+    pop %rbx
+    pop %rcx
+    pop %rdx
+    pop %rdi
+    pop %rsi
+    pop %rbp
+    pop %r8
+    pop %r9
+    pop %r10
+    pop %r11
+    pop %r12
+    pop %r13
+    pop %r14
+    pop %r15
+    add $16, %rsp          /* skip vector + error */
+    iretq

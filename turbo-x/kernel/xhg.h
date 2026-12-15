@@ -12,9 +12,9 @@ typedef short          i16;
 typedef int            i32;
 typedef long           i64;
 
-#define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 9
-#define XHG_VERSION_STRING "XHG Turbo X V0.9"
+#define XHG_VERSION_MAJOR 1
+#define XHG_VERSION_MINOR 0
+#define XHG_VERSION_STRING "XHG Turbo X V1.0"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -46,6 +46,13 @@ typedef enum {
 #define XHG_MAX_FILES   16
 #define XHG_FILE_DATA   4096
 
+/* Page-table entry flags (used by vm.c / elf.c / user.c). */
+#define PTE_P   0x001ULL
+#define PTE_RW  0x002ULL
+#define PTE_US  0x004ULL
+#define PTE_PS  0x080ULL
+#define PTE_XD  0x8000000000000000ULL
+
 /* console.c */
 void console_init(void);
 void console_putc(char c);
@@ -66,11 +73,12 @@ void timer_init(void);
 void timer_tick(void);
 
 /* cpu/idt.c and isr.S */
+/* Stack layout low -> high after the stub pushes rax..r15, vector, error,
+ * then the CPU's rip/cs/rflags/rsp/ss. Must match the push order in isr.S. */
 struct xhg_frame {
-    u64 r15, r14, r13, r12, r11, r10, r9, r8;
-    u64 rbp, rsi, rdi, rdx, rcx, rbx, rax;
+    u64 rax, rbx, rcx, rdx, rdi, rsi, rbp, r8, r9, r10, r11, r12, r13, r14, r15;
     u64 vector, error;
-    u64 rip, rflags, cs, ss;
+    u64 rip, cs, rflags, rsp, ss;
 };
 void idt_init(void);
 void idt_set_gate(u32 vector, void *handler, u8 dpl);
@@ -85,6 +93,8 @@ u64  kmalloc_used(void);
 /* vm.c */
 void vm_init(void);
 i32  vm_map_region(u64 virt, u64 phys, u64 pages, u32 flags);
+i32  vm_map_user(u64 virt, u64 phys, u64 pages, u64 flags);
+u64  vm_alloc_phys(u64 pages);
 u64  vm_get_cr3(void);
 void vm_print_status(void);
 
@@ -137,12 +147,19 @@ void vfs_list(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);
+u64  elf_load_user(const void *image, u64 size);
+
+/* user.c */
+void user_launch(void);
+void user_exit_halt(void);
 
 /* shell.c */
 void shell_run_line(const char *line);
 
 /* syscall.c */
 u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);
+u64 xhg_syscall_entry(struct xhg_frame *f);
+extern volatile int user_exited;
 
 /* main.c */
 extern volatile u64 xhg_ticks;

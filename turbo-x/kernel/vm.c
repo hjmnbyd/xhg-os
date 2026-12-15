@@ -7,13 +7,7 @@
  */
 #include "xhg.h"
 
-/* PTE flags */
-#define PTE_P   0x001ULL
-#define PTE_RW  0x002ULL
-#define PTE_US  0x004ULL
-#define PTE_PS  0x080ULL   /* 2 MB large page */
-#define PTE_XD  0x8000000000000000ULL
-
+/* PTE flags come from xhg.h. */
 #define MB2     (2ULL * 1024 * 1024)
 #define PAGE4K  4096ULL
 
@@ -22,6 +16,35 @@ static u64 pml4[512] __attribute__((aligned(4096)));
 static u64 pdpt[512] __attribute__((aligned(4096)));
 static u64 pd[512]  __attribute__((aligned(4096)));
 static u64 pt_kern[512] __attribute__((aligned(4096)));
+
+/* V1.0: small pool of page tables for user-space mappings. */
+static u64 user_table_pool[16][512] __attribute__((aligned(4096)));
+static u32 user_table_used;
+
+/* V1.0: physical page bump allocator for user segments. The region 0x1000000
+ * (16 MB) is identity-mapped and free; the kernel can copy into it directly. */
+#define USER_PHYS_BASE  0x1000000ULL
+#define USER_PHYS_PAGES 64
+static u64 user_phys_next;
+
+static u64 *alloc_table(void)
+{
+    if (user_table_used >= 16)
+        return 0;
+    u64 *t = user_table_pool[user_table_used++];
+    for (u32 i = 0; i < 512; i++)
+        t[i] = 0;
+    return t;
+}
+
+u64 vm_alloc_phys(u64 pages)
+{
+    if (pages == 0 || user_phys_next + pages > USER_PHYS_PAGES)
+        return 0;
+    u64 p = USER_PHYS_BASE + user_phys_next * PAGE4K;
+    user_phys_next += pages;
+    return p;
+}
 
 /* Linker-provided section boundaries for W^X split. */
 extern u64 __text_start, __text_end;
@@ -94,6 +117,56 @@ i32 vm_map_region(u64 virt, u64 phys, u64 pages, u32 flags)
         if (idx == 2)
             return XHG_ENOSYS; /* kernel slot uses the 4 KB PT */
         pd[idx] = (idx * MB2) | PTE_P | PTE_RW | PTE_PS;
+    }
+    return XHG_OK;
+}
+
+/* V1.0: map a user virtual region with U/S set. Walks/creates PML4/PDPT/PD/PT
+ * as needed and splits an existing 2 MB large page when the target falls in
+ * one. flags: PTE_RW (writable), PTE_XD (non-executable); PTE_P|PTE_US always. */
+i32 vm_map_user(u64 virt, u64 phys, u64 pages, u64 flags)
+{
+    if ((virt & 0xFFF) || (phys & 0xFFF) || pages == 0)
+        return XHG_EINVAL;
+
+    u64 pml4i = (virt >> 39) & 0x1FF;
+    u64 pdpti = (virt >> 30) & 0x1FF;
+    u64 pdi   = (virt >> 21) & 0x1FF;
+    u64 pti   = (virt >> 12) & 0x1FF;
+
+    /* Every level of the walk must carry U/S for ring-3 access; a supervisor
+     * entry at PML4/PDPT/PD blocks user access even if the PTE has U/S. */
+    if (!pml4[pml4i]) {
+        u64 *p = alloc_table();
+        if (!p) return XHG_ENOMEM;
+        pml4[pml4i] = (u64)p | PTE_P | PTE_RW | PTE_US;
+    }
+    u64 *pdpt = (u64 *)(pml4[pml4i] & ~0xFFFULL);
+    if (!pdpt[pdpti]) {
+        u64 *p = alloc_table();
+        if (!p) return XHG_ENOMEM;
+        pdpt[pdpti] = (u64)p | PTE_P | PTE_RW | PTE_US;
+    }
+    u64 *pd = (u64 *)(pdpt[pdpti] & ~0xFFFULL);
+    if (!pd[pdi]) {
+        u64 *p = alloc_table();
+        if (!p) return XHG_ENOMEM;
+        pd[pdi] = (u64)p | PTE_P | PTE_RW | PTE_US;
+    } else if (pd[pdi] & PTE_PS) {
+        /* Split the 2 MB large page into a 4 KB PT, identity-mapping it. */
+        u64 *pt = alloc_table();
+        if (!pt) return XHG_ENOMEM;
+        u64 base = pdi * MB2;
+        for (u32 i = 0; i < 512; i++)
+            pt[i] = (base + i * PAGE4K) | PTE_P | PTE_RW;
+        pd[pdi] = (u64)pt | PTE_P | PTE_RW | PTE_US;
+    }
+    u64 *pt = (u64 *)(pd[pdi] & ~0xFFFULL);
+    for (u64 i = 0; i < pages; i++) {
+        u64 f = PTE_P | PTE_US;
+        if (flags & PTE_RW) f |= PTE_RW;
+        if (flags & PTE_XD) f |= PTE_XD;
+        pt[pti + i] = (phys + i * PAGE4K) | f;
     }
     return XHG_OK;
 }

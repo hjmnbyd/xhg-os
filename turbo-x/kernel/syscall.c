@@ -15,6 +15,14 @@
  */
 #include "xhg.h"
 
+/* V1.0: set when a ring-3 program calls exit; the int 0x80 stub halts instead
+ * of returning to user mode. */
+volatile int user_exited = 0;
+
+/* User address range for the V1.0 demo program (0x700000000000-0x700000200000). */
+#define USER_BASE 0x700000000000ULL
+#define USER_END  0x700000200000ULL
+
 static u64 string_length(const char *s)
 {
     u64 n = 0;
@@ -51,16 +59,18 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
     switch (nr) {
     case XHG_SYS_EXIT:
         xhg_exit_code = (i32)a1;
+        user_exited = 1;
         return XHG_OK;
 
     case XHG_SYS_WRITE:
-        if (!a1)
+        if (!a2)
             return (u64)XHG_EFAULT;
-        if (a2 > 65536)
+        if (a3 > 65536)
             return (u64)XHG_ERANGE;
-        /* V0.3 runs the dispatcher in kernel context. User-pointer range checks
-         * are added with the ring-3 ELF loader in a later milestone. */
-        return console_write((const char *)a1, a2);
+        /* V1.0: user pointer must lie inside the mapped user region. */
+        if (a2 < USER_BASE || a2 + a3 > USER_END)
+            return (u64)XHG_EFAULT;
+        return console_write((const char *)a2, a3);
 
     case XHG_SYS_VERSION:
         return copy_version((char *)a1, a2);
@@ -92,4 +102,15 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
     default:
         return (u64)XHG_ENOSYS;
     }
+}
+
+/* V1.0: int 0x80 entry. The stub passes the saved frame; extract the call
+ * number and arguments from the frame registers, dispatch, and write the
+ * result back into rax for the iretq return. */
+u64 xhg_syscall_entry(struct xhg_frame *f)
+{
+    u64 nr = f->rax;
+    u64 ret = xhg_syscall(nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+    f->rax = ret;
+    return ret;
 }

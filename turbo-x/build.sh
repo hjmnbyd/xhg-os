@@ -25,6 +25,12 @@ for f in kernel/*.c; do
     "$CC" $CFLAGS -c "$f" -o "build/$base.o"
 done
 
+echo "[4b/6] Building embedded ring-3 user program..."
+"$CC" $CFLAGS -c user/hello.S -o build/hello.o
+ld -Ttext=0x700000000000 -o build/hello.elf build/hello.o
+# Embed the full ELF file (header + program headers), not the raw segment bytes.
+( cd build && objcopy -I binary -O elf64-x86-64 hello.elf hello_blob.o )
+
 echo "[5/6] Linking kernel..."
 ld -T kernel/link.ld --gc-sections \
    --undefined=xhg_syscall \
@@ -33,6 +39,7 @@ ld -T kernel/link.ld --gc-sections \
    --undefined=kmalloc \
    --undefined=vm_map_region \
    --undefined=task_yield \
+   --undefined=user_launch \
    -o build/kernel.elf build/*.o
 objcopy -O binary build/kernel.elf build/kernel.bin
 
