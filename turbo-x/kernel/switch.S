@@ -3,7 +3,7 @@
  * V0.8 unifies cooperative and preemptive switching on the same interrupt
  * frame layout used by the IRQ common in isr.S:
  *
- *   low -> high: r15..rax, vector, error, rip, rflags, cs, ss
+ *   low -> high: r15..rax, vector, error, rip, cs, rflags, rsp, ss
  *
  * void xhg_switch_full(u64 *old_rsp, u64 new_rsp);
  *   rdi = pointer to the old task's saved rsp slot
@@ -39,8 +39,9 @@ xhg_switch_full:
     push $0                 /* vector */
     push $0                 /* error */
     push %rax               /* rip = return address */
-    push $0x202             /* rflags: IF set */
     push $0x08              /* cs = kernel code segment */
+    push $0x202             /* rflags: IF set */
+    push $0                 /* rsp (same-CPL, ignored by iretq) */
     push $0x10              /* ss = kernel data segment */
 
     mov %rsp, (%rdi)        /* save old frame pointer into old_rsp */

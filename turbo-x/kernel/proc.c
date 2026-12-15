@@ -17,6 +17,32 @@
 static struct xhg_task tasks[XHG_MAX_TASKS];
 static i32 current;
 
+/* V1.3: number of real kernel-task preempt switches (quantum expiry in
+ * task_preempt). Used by the spin regression auto-test to prove the tick
+ * actually switched a CPU-bound kernel task. */
+static u64 task_preempt_switches = 0;
+
+u64 task_preempt_count(void)
+{
+    return task_preempt_switches;
+}
+
+i32 task_state_by_pid(i32 pid)
+{
+    for (u32 i = 0; i < XHG_MAX_TASKS; i++)
+        if ((i32)tasks[i].pid == pid)
+            return tasks[i].state;
+    return -1;
+}
+
+i32 task_exit_code_by_pid(i32 pid)
+{
+    for (u32 i = 0; i < XHG_MAX_TASKS; i++)
+        if ((i32)tasks[i].pid == pid)
+            return tasks[i].exit_code;
+    return -1;
+}
+
 /* The first time a new task is switched in, it returns here. The entry
  * function runs, then the task exits with its own return code. */
 static void task_trampoline(void)
@@ -108,14 +134,19 @@ i32 task_create(const char *name, void (*entry)(void))
         tasks[i].state = XHG_TASK_READY;
         xhg_strncpy(tasks[i].name, name, sizeof(tasks[i].name));
 
-        /* Build the initial full interrupt frame. After xhg_switch_full or the
-         * IRQ epilogue pops r15..rax and skips vector/error, iretq jumps to
-         * task_trampoline with kernel cs/ss and IF set.
-         * Layout low -> high: r15..rax, vector, error, rip, rflags, cs, ss. */
+        /* Build the initial full interrupt frame. After the IRQ epilogue pops
+         * r15..rax and skips vector/error, iretq jumps to task_trampoline with
+         * kernel cs/ss and IF set.
+         * Layout low -> high (matches struct xhg_frame):
+         * r15..rax, vector, error, rip, cs, rflags, rsp, ss.
+         * V1.3: the old order (rip, rflags, cs, ss) omitted rsp and shifted
+         * cs/rflags, causing iretq to load a garbage ss -> #GP 0x200. */
         u64 *top = (u64 *)((u64)stack + TASK_STACK_SIZE);
+        u64 stack_top = (u64)top;
         *(--top) = 0x10;                 /* ss */
-        *(--top) = 0x08;                 /* cs */
+        *(--top) = stack_top;            /* rsp (same-CPL, ignored by iretq) */
         *(--top) = 0x202;                /* rflags: IF set */
+        *(--top) = 0x08;                 /* cs */
         *(--top) = (u64)task_trampoline; /* rip */
         *(--top) = 0;                    /* error */
         *(--top) = 0;                    /* vector */
@@ -184,6 +215,7 @@ u64 task_preempt(struct xhg_frame *frame)
     current = next;
     tasks[next].state = XHG_TASK_RUNNING;
     tasks[next].quantum = XHG_QUANTUM;
+    task_preempt_switches++;
     return tasks[next].rsp;
 }
 

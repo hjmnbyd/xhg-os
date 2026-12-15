@@ -1,5 +1,35 @@
 # XHG Turbo X 更新记录
 
+## V1.3 — 2026-12-16
+
+### 内核态 spin 任务 tick 抢占回归 + 用户 ELF 单段链接脚本
+
+V1.2 遗留两项：内核态 spin 任务在真实 tick 下的抢占切换回归（V0.9 起未验证）、用户 ELF 默认链接脚本额外产生的 ELF 头只读段。本版补齐这两项，并在回归中抓到一个真实的帧布局 bug。
+
+- **`kernel/proc.c`**：新增 `task_preempt_switches` 计数（`task_preempt` 真正发生切换时自增）与 `task_preempt_count` / `task_state_by_pid` / `task_exit_code_by_pid` 访问器，供自动测试读取。
+- **`kernel/shell.c`**：新增 `shell_auto_test`（仅 `-DXHG_AUTO_TEST` 编译），创建 `test_spin_worker`，按 `xhg_ticks` 忙等跨多个 PIT 量子，退出后打印 exit code 与 `preempt_switches` 再停机；`test_spin_worker` 用 tick 等待而非纯 CPU 循环，避免 TCG 下循环在一个墙钟量子内跑完、tick 来不及抢占。
+- **`kernel/main.c`**：`XHG_AUTO_TEST` 走 `shell_auto_test`，`XHG_AUTO_USER` 走 `user_launch`，默认仍进 shell。
+- **`user/user.ld`（新增）**：单 PT_LOAD 链接脚本，所有段合并到 `0x700000000000`，丢弃 `.eh_frame/.comment/.note`；默认 ld 会额外生成一个 `0x6ffffffff000` 的 ELF 头只读段，本版消除。
+- **`build.sh`**：用户程序链接改用 `ld -T user/user.ld`；支持 `XHG_AUTO_TEST=1` / `XHG_AUTO_USER=1` 构建测试镜像（`floppy_test.img` / `floppy_user.img`），默认仍出 `floppy.img`。
+
+### 修复：内核任务合成帧布局错误（#GP 0x200）
+
+`task_create` 构造的初始帧与 `xhg_switch_full` 合成帧沿用旧顺序 `rip, rflags, cs, ss`，缺少 `rsp` 槽。iretetq 按 `rip, cs, rflags, rsp, ss` 取帧，于是把 rflags 当 cs、把 ss 读成垃圾选择子，首次切到内核任务即触发 `#GP error=0x200`（GDT 选择子 0x40 为空描述符）。改为与 `struct xhg_frame`、`uproc` 环 3 帧一致的 `rip, cs, rflags, rsp, ss` 顺序，同 CPL 下 rsp/ss 被 iretq 忽略但必须占位。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67452928 < 0x4500000）；`build/` 不进 Git。
+- QEMU TCG（core2duo、128M、无 KVM）：
+  - spin 抢占回归 3 轮：`[test] spin exited code=0 preempt_switches=7`，`-d int` 零异常。
+  - 用户回归 2 轮：u_a/u_b 交替、u_c 写 `test.txt`、u_d 读回 `XHG file write OK`，4 进程全部 exit code=0，零 #GP/#PF/#DF。
+  - 干净镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 镜像内 MFS 文件布局（需 ATA PIO 驱动 + 磁盘文件系统）。
+- 用户态内存隔离加固（当前各进程独立 PML4，但内核共享映射仍可被用户态访问）。
+- 内核态 spin 任务在真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+
 ## V1.1 — 2026-12-15
 
 ### ring-3 多任务与用户态抢占式调度

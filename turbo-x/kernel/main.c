@@ -25,7 +25,16 @@ void kmain(void)
 
     print_boot_info();
     timer_init();
+
+#ifdef XHG_AUTO_TEST
+    /* V1.3: kernel spin-task tick preemption regression (test image only). */
+    shell_auto_test();
+#elif defined(XHG_AUTO_USER)
+    /* V1.3: ring-3 user-program regression (test image only). */
+    user_launch();
+#else
     shell_run_line("help");
+#endif
 
     for (;;)
         asm volatile("hlt");

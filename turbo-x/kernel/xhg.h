@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 2
-#define XHG_VERSION_STRING "XHG Turbo X V1.2"
+#define XHG_VERSION_MINOR 3
+#define XHG_VERSION_STRING "XHG Turbo X V1.3"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -145,6 +145,10 @@ void task_list(void);
  * Returns the next task's frame pointer to switch to, or 0 to stay. */
 u64  task_preempt(struct xhg_frame *frame);
 u64  irq_tick_handler(struct xhg_frame *frame);
+/* V1.3: kernel preempt regression counters and task lookup. */
+u64  task_preempt_count(void);
+i32  task_state_by_pid(i32 pid);
+i32  task_exit_code_by_pid(i32 pid);
 
 /* switch.S: save a full interrupt frame, swap stack, restore with iretq.
  * void xhg_switch_full(u64 *old_rsp, u64 new_rsp); */
@@ -182,6 +186,8 @@ void xhg_iretq_frame(u64 frame_ptr);
 
 /* shell.c */
 void shell_run_line(const char *line);
+/* V1.3: auto-test harness, only compiled with -DXHG_AUTO_TEST. */
+void shell_auto_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

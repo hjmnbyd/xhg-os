@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V1.0 — ELF64 段装载 + ring-3 用户态**
+**版本：V1.3 — 内核态 spin tick 抢占回归 + 用户 ELF 单段链接脚本**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.0 第一次让程序真正进入 ring 3：内核解析内嵌的 ELF64 演示程序、映射 PT_LOAD 段与用户栈，构造 ring-3 帧 iretq 进入用户态，用户程序通过 int 0x80 原生系统调用完成 write 与 exit，QEMU TCG 实测打印 `hello from ring3` 并干净退出。V0.9 的 BIOS 引导扇区、可启动镜像与 QEMU 启动回归保持不变。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.3 补齐内核态 spin 任务在真实 PIT tick 下的抢占回归（`shell_auto_test` 自动测试，`preempt_switches` 计数），并把用户程序链接脚本精简为单 PT_LOAD；回归中修复了内核任务合成帧布局错误（iretetq 读到垃圾 ss 触发 #GP 0x200）。此前 V1.2 已实现用户程序文件读写（u_c 写 / u_d 读回共享 MFS），V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
 
 ## 设计边界
 
@@ -39,8 +39,10 @@ turbo-x/
 │   ├── xhg.h         # 类型、版本、错误码、调用号和模块接口
 │   └── link.ld       # 64 位内核链接脚本
 ├── user/
-│   └── hello.S       # ring-3 演示程序（write + exit，内嵌进内核）
-├── build.sh          # freestanding 内核构建脚本
+│   ├── user.ld       # V1.3 单 PT_LOAD 用户链接脚本
+│   ├── u_a.S/u_b.S   # ring-3 协作 yield / tick 抢占演示
+│   └── u_c.S/u_d.S   # 文件写 / 读回演示（共享 MFS）
+├── build.sh          # freestanding 内核构建脚本（支持 XHG_AUTO_TEST/XHG_AUTO_USER）
 ├── CHANGELOG.md      # 版本更新记录
 └── README.md
 ```
@@ -53,6 +55,15 @@ cd turbo-x
 ```
 
 产物位于 `build/kernel.elf`、`build/kernel.bin`、`build/boot.bin` 和 `build/floppy.img`（1.44 MB 可启动镜像）。构建使用 `-m64 -ffreestanding -nostdlib`，不链接用户态 C 库。
+
+测试镜像（V1.3）：
+
+```sh
+XHG_AUTO_TEST=1 ./build.sh   # 内核 spin tick 抢占回归，出 floppy_test.img
+XHG_AUTO_USER=1 ./build.sh   # ring-3 用户程序回归，出 floppy_user.img
+```
+
+`XHG_AUTO_TEST` 启动后自动创建 spin 任务、跨多个 PIT 量子抢占，打印 `preempt_switches` 与退出码后停机；`XHG_AUTO_USER` 自动跑 u_a/u_b/u_c/u_d。
 
 QEMU TCG 启动回归（无 KVM，软件模拟）：
 
@@ -96,10 +107,12 @@ qemu-system-x86_64 -cpu core2duo -m 128M -no-reboot -boot order=c \
 
 ## 当前状态
 
-V1.0 落地 ELF64 段装载与 ring-3 用户态：`elf_load_user` 解析 PT_LOAD 并映射到用户地址空间，`user_launch` 映射用户栈、构造 ring-3 帧 iretq 进入用户态；int 0x80 门（DPL=3）把用户调用送入 `xhg_syscall_entry`，write 做用户指针范围检查，exit 置位 `user_exited` 后停机。QEMU TCG 实测演示程序打印 `hello from ring3` 并 `exit code=0`，零异常。
+V1.3 完成内核态 spin 任务真实 tick 抢占回归：`shell_auto_test` 用 `test_spin_worker` 按 `xhg_ticks` 忙等跨多个量子，`task_preempt` 计数 `preempt_switches`，QEMU TCG 实测 `preempt_switches=7`、exit code=0、零异常；同时把用户程序链接改为单 PT_LOAD（`user/user.ld`），消除默认 ld 额外生成的 0x6ffffffff000 ELF 头只读段。回归中修复了内核任务合成帧顺序错误（`rip, rflags, cs, ss` → `rip, cs, rflags, rsp, ss`）导致的 #GP 0x200。
 
-V0.9 的 BIOS 引导扇区与可启动镜像保持不变：引导扇区 CHS AH=02h 读 kernel.bin，建恒等 2MB 大页页表，开 PAE/LME/PG 进长模式，拷内核到 0x4000000 并跳转；内核打印横幅、激活分页与 W^X、进入 shell，IRQ0 约 100 Hz 持续投递且零异常。
+V1.2 实现用户程序文件读写：`FWRITE(12)` 系统调用、`OPEN` 校验用户路径、`O_CREAT`、u_c 写 `test.txt` / u_d 读回 `XHG file write OK`；EFER 使能 NXE 修复栈页 XD 位 RSVD #PF，引导读盘改 LBA AH=42h。
 
-V0.8 的 tick 驱动抢占式调度保持不变：PIT 约 100 Hz 触发 IRQ0，`irq_tick_handler` 递减当前任务时间片（10 拍，约 100 ms），到期在中断帧内切换到下一个 READY 任务；协作式 yield/block/exit 与抢占式切换共用全帧上下文。`tasks` 查看任务状态与剩余时间片，`spawn` 创建协作 worker，`spin` 创建不让出 CPU 的演示任务验证抢占，`run` 启动 ring-3 演示程序。
+V1.1 实现 ring-3 多任务与抢占式调度：每个用户进程独立 PML4，PIT tick 量子到期抢占，u_a 协作 yield、u_b 忙等被 tick 抢占，全部 exit code=0。
 
-尚未落地的能力包括：ring-3 多任务与用户态调度、用户程序文件读写、独立磁盘镜像的 MFS 布局（当前镜像仅含引导扇区+内核）、spin 任务真实 tick 抢占回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
+V1.0 落地 ELF64 段装载与 ring-3 用户态：`elf_load_user` 解析 PT_LOAD 并映射到用户地址空间，int 0x80 门（DPL=3）把用户调用送入 `xhg_syscall_entry`。
+
+尚未落地：镜像内 MFS 文件布局（需 ATA PIO 驱动 + 磁盘文件系统）、用户态内存隔离加固（各进程独立 PML4，但内核共享映射仍可被用户态访问）、真实硬件/多 CPU 下的内核态抢占回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。

@@ -44,6 +44,54 @@ static void spin_worker(void)
     task_exit(0);
 }
 
+/* V1.3 auto-test worker: busy-wait across several PIT quanta so the tick
+ * preempts the running kernel task mid-run. A pure CPU loop finishes faster
+ * than one wall-clock quantum under TCG, so we wait on xhg_ticks instead.
+ * The IRQ0 path switches idle<->spin on each quantum expiry; the counter in
+ * task_preempt counts those switches. */
+static void test_spin_worker(void)
+{
+    u64 start = xhg_ticks;
+    while (xhg_ticks < start + 60) {
+        /* busy spin; PIT ticks fire and preempt us */
+    }
+    console_puts("[spin] test worker reached ticks=");
+    print_dec(xhg_ticks);
+    console_puts("\n");
+    task_exit(0);
+}
+
+/* V1.3: kernel spin preemption regression harness. Only compiled into the
+ * test image via -DXHG_AUTO_TEST; the normal boot path never calls it.
+ * Creates the CPU-bound spin worker, waits for it to exit, then reports the
+ * tick-preemption switch count and exit code before halting. */
+void shell_auto_test(void)
+{
+    i32 pid = task_create("spin", test_spin_worker);
+    if (pid < 0) {
+        console_puts("[test] spin create failed\n");
+        for (;;)
+            asm volatile("hlt");
+    }
+    console_puts("[test] spin worker pid=");
+    print_dec((u64)pid);
+    console_puts(" started; waiting for tick preemption...\n");
+
+    for (;;) {
+        i32 st = task_state_by_pid(pid);
+        if (st == XHG_TASK_EXITED) {
+            console_puts("[test] spin exited code=");
+            print_dec((u64)task_exit_code_by_pid(pid));
+            console_puts(" preempt_switches=");
+            print_dec(task_preempt_count());
+            console_puts("\n");
+            for (;;)
+                asm volatile("hlt");
+        }
+        asm volatile("hlt");
+    }
+}
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)
