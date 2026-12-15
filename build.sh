@@ -90,9 +90,9 @@ KEND=$(( KBASE + KBYTES ))
 # ②内核尾 LBA 442 > 封印 440，封印 dd 反把内核尾 3 扇区盖掉——
 #   封印挪 LBA 444（kernel/xhg.c XHG_SEAL_LBA 同步），硬能力收到
 #   0x3F600（LBA 443 止，账本 450、app3 460 不动）。
-if [ "$KEND" -gt $(( 0x3F600 )) ]; then
-    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载硬能力（0x3F600，"
-    echo "      封印在 LBA 444）。给 boot.asm 补装载段+挪封印或瘦身！"
+if [ "$KEND" -gt $(( 0x40600 )) ]; then
+    echo "错误：内核文件尾 0x$(printf %x $KEND) 超过引导装载硬能力（0x40600，"
+    echo "      封印在 LBA 452）。给 boot.asm 补装载段+挪封印或瘦身！"
     exit 1
 fi
 if [ "$BEND" -gt $(( 0x4500000 )) ]; then
@@ -149,7 +149,7 @@ fi
 if [ -f app/app3.c ]; then
     gcc $CFLAGS -c app/app3.c -o app/app3.o
     ld -T app/app3.ld -o app/app3.elf app/app3.o
-    dd if=app/app3.elf of=boot/floppy.img bs=512 seek=460 conv=notrunc status=none
+    dd if=app/app3.elf of=boot/floppy.img bs=512 seek=480 conv=notrunc status=none
     echo "    app3.elf: $(wc -c < app/app3.elf) 字节 → 扇区 460"
 fi
 
@@ -319,7 +319,7 @@ if [ -f tools/xhgseal.c ]; then
     # v1.67：VMA/LMA 分离后，文件偏移 = RO_END(VMA) - KLINK(VMA)
     RO_OFF=$(( RO_END - KLINK ))
     tools/xhgseal kernel/kernel.bin "$RO_OFF" boot/xhgseal.bin
-    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=444 conv=notrunc status=none
+    dd if=boot/xhgseal.bin of=boot/floppy.img bs=512 seek=452 conv=notrunc status=none
     echo "    XHG seal: ro_end_off=$RO_OFF → 扇区 444（v1.89.75 从 440 挪来）"
 fi
 

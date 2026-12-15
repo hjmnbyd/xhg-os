@@ -8,6 +8,7 @@
  * 8 位色，5x5x5 色立方量化，gfx_init 100~224 号色一一对应）。
  * ============================================================ */
 #include "kernel.h"
+#include "tz.h"     /* v1.89.77：时区模块（默认北京，全球精选表） */
 
 #define FB_W    (gfx_w)
 #define FB_H    (gfx_h)
@@ -443,7 +444,9 @@ static void paint_below(int idx) {
 
 /* ---- 底条：开始按钮 + 窗口按钮 + 时钟 ---- */
 
-static char clk_str[9] = "00:00:00";
+/* v1.89.77：时钟改走时区模块——rtc_wall_secs（CMOS=UTC）+ 时区偏移
+ * （默认北京 UTC+8）+ 日期一并显示 "YYYY-MM-DD HH:MM:SS"（19 字符）。 */
+static char clk_str[20] = "1970-01-01 00:00:00";
 
 #define START_X0  2
 #define START_X1  42
@@ -451,10 +454,7 @@ static char clk_str[9] = "00:00:00";
 #define TB_BTN_Y1 (FB_H - 3)
 
 static void read_clock(void) {
-    int h = bcd(rtc(4) & 0x7F), m = bcd(rtc(2)), s = bcd(rtc(0));
-    clk_str[0] = '0' + h / 10; clk_str[1] = '0' + h % 10;
-    clk_str[3] = '0' + m / 10; clk_str[4] = '0' + m % 10;
-    clk_str[6] = '0' + s / 10; clk_str[7] = '0' + s % 10;
+    tz_render(rtc_wall_secs(), clk_str);   /* v1.89.77：时区换算+日期 */
 }
 
 static void draw_toolbar(void) {
@@ -472,7 +472,7 @@ static void draw_toolbar(void) {
                   wins[i].type == WT_TERM ? "终端" : "关于", 0, C_BTN);
         k++;
     }
-    draw_text(FB_W - 4 - 64, FB_H - TB_H + 1, clk_str, 15, C_BAR);
+    draw_text(FB_W - 4 - 152, FB_H - TB_H + 1, clk_str, 15, C_BAR);
 }
 
 /* 底条窗口按钮命中：返回窗下标，没有 -1 */
@@ -493,8 +493,10 @@ static int taskbar_hit(int mx, int my) {
 
 #define MENU_W     112
 #define MENU_ITEM  16
-#define MENU_N     4
+#define MENU_N     5          /* v1.89.77：4→5，加「时区」 */
 #define WP_N       11            /* 默认渐变 + 10 张 */
+#define TZ_COLS    2
+#define TZ_ROWS    ((tz_count + TZ_COLS - 1) / TZ_COLS)
 
 static int g_exit_desktop = 0;
 int desktop_exit_key = -1;   /* v1.67：退桌面按的那个键，交给 shell 接着用 */
@@ -513,7 +515,8 @@ static void draw_menu_box(int x0, int y0, int n, int hover) {
         case 0: draw_text(x0 + 8, ty, console_cn_on() ? "任务管理器" : "Tasks",    i == hover ? 15 : 0, i == hover ? 1 : 15); break;
         case 1: draw_text(x0 + 8, ty, console_cn_on() ? "关于" :       "About",    i == hover ? 15 : 0, i == hover ? 1 : 15); break;
         case 2: draw_text(x0 + 8, ty, console_cn_on() ? "壁纸" :       "Wallpaper", i == hover ? 15 : 0, i == hover ? 1 : 15); break;
-        case 3: draw_text(x0 + 8, ty, console_cn_on() ? "终端" :       "Shell",     i == hover ? 15 : 0, i == hover ? 1 : 15); break;
+        case 3: draw_text(x0 + 8, ty, console_cn_on() ? "时区" :       "Timezone",  i == hover ? 15 : 0, i == hover ? 1 : 15); break;
+        case 4: draw_text(x0 + 8, ty, console_cn_on() ? "终端" :       "Shell",     i == hover ? 15 : 0, i == hover ? 1 : 15); break;
         }
     }
 }
@@ -539,11 +542,46 @@ static void draw_wp_menu(int x0, int y0, int hover) {
     }
 }
 
+/* v1.89.77：时区子菜单——双列（TZ_COLS×TZ_ROWS），当前时区打头标 */
+static void draw_tz_menu(int x0, int y0, int hcol, int hrow) {
+    int y1 = y0 + TZ_ROWS * MENU_ITEM + 3;
+    fill(x0, y0, x0 + TZ_COLS * (MENU_W + 2), y1, 0);
+    for (int c = 0; c < TZ_COLS; c++) {
+        int cx0 = x0 + c * (MENU_W + 2);
+        fill(cx0, y0, cx0 + MENU_W, y1, 0);
+        fill(cx0 + 1, y0 + 1, cx0 + MENU_W - 1, y1 - 1, 15);
+        for (int r = 0; r < TZ_ROWS; r++) {
+            int idx = c * TZ_ROWS + r;
+            if (idx >= tz_count) break;
+            int iy = y0 + 2 + r * MENU_ITEM;
+            int hov = (c == hcol && r == hrow);
+            if (hov) fill(cx0 + 2, iy, cx0 + MENU_W - 2, iy + MENU_ITEM - 2, 1);
+            char lbl[24];
+            const char *s = tz_label(idx, lbl);
+            /* 当前时区加 '>' 头标 */
+            char item[26];
+            int p = 0;
+            if (idx == tz_current) item[p++] = '>';
+            while (*s) item[p++] = *s++;
+            item[p] = 0;
+            draw_text(cx0 + 8, iy + 2, item, hov ? 15 : 0, hov ? 1 : 15);
+        }
+    }
+}
+
 /* 菜单模态循环：点外面收摊，点项目干活。返回是否点了「终端」 */
 static int start_menu(void) {
     int mx0 = START_X0, my0 = FB_H - TB_H - MENU_N * MENU_ITEM - 6;
     int wp_open = 0, wp_hover = -1, hover = -1;
     int wp_x0 = mx0 + MENU_W + 2, wp_y0 = my0 + 2 + 2 * MENU_ITEM;
+    /* v1.89.77：时区子菜单（对齐「时区」行，放不下就贴底条上沿） */
+    int tz_open = 0, tz_hc = -1, tz_hr = -1;
+    int tz_x0 = mx0 + MENU_W + 2;
+    int tz_y0 = my0 + 2 + 3 * MENU_ITEM;
+    {
+        int th = TZ_ROWS * MENU_ITEM + 3;
+        if (tz_y0 + th > FB_H - TB_H - 2) tz_y0 = FB_H - TB_H - 2 - th;
+    }
 
     while (mouse_btn() & 1) { mouse_poll(); }        /* 等开菜单这次松手 */
     draw_menu_box(mx0, my0, MENU_N, -1);
@@ -581,12 +619,33 @@ static int start_menu(void) {
                 }
                 draw_wp_menu(wp_x0, wp_y0, wp_hover);
             }
+            if (tz_open) {
+                tz_hc = tz_hr = -1;
+                if (cur_x >= tz_x0 && cur_x < tz_x0 + TZ_COLS * (MENU_W + 2) &&
+                    cur_y >= tz_y0 && cur_y <= tz_y0 + TZ_ROWS * MENU_ITEM + 3) {
+                    tz_hc = (cur_x >= tz_x0 + MENU_W + 2) ? 1 : 0;
+                    tz_hr = (cur_y - tz_y0 - 2) / MENU_ITEM;
+                    if (tz_hr < 0 || tz_hr >= TZ_ROWS) tz_hr = -1;
+                    if (tz_hc * TZ_ROWS + tz_hr >= tz_count) tz_hr = -1;
+                }
+                draw_tz_menu(tz_x0, tz_y0, tz_hc, tz_hr);
+            }
             cursor_draw();
         }
         if ((b & 1)) {
-            /* 壁纸子菜单先判（叠在主菜单右边） */
-            if (wp_open && cur_x >= wp_x0 && cur_x <= wp_x0 + MENU_W &&
-                cur_y >= wp_y0 && cur_y <= wp_y0 + WP_N * MENU_ITEM + 3) {
+            /* 时区子菜单先判（叠在主菜单右边） */
+            if (tz_open && cur_x >= tz_x0 && cur_x < tz_x0 + TZ_COLS * (MENU_W + 2) &&
+                cur_y >= tz_y0 && cur_y <= tz_y0 + TZ_ROWS * MENU_ITEM + 3) {
+                int c = (cur_x >= tz_x0 + MENU_W + 2) ? 1 : 0;
+                int r = (cur_y - tz_y0 - 2) / MENU_ITEM;
+                int pick = c * TZ_ROWS + r;
+                if (r >= 0 && r < TZ_ROWS && pick >= 0 && pick < tz_count) {
+                    tz_current = pick;           /* 换时区，时钟下一秒刷新 */
+                    while (mouse_btn() & 1) { mouse_poll(); }
+                    return 0;
+                }
+            } else if (wp_open && cur_x >= wp_x0 && cur_x <= wp_x0 + MENU_W &&
+                       cur_y >= wp_y0 && cur_y <= wp_y0 + WP_N * MENU_ITEM + 3) {
                 int pick = (cur_y - wp_y0 - 2) / MENU_ITEM;
                 if (pick >= 0 && pick < WP_N) {
                     desktop_wallpaper(pick);     /* 0=回渐变 */
@@ -600,7 +659,8 @@ static int start_menu(void) {
                 if (pick == 0) { win_open(WT_TASK); return 0; }
                 if (pick == 1) { win_open(WT_ABOUT); return 0; }
                 if (pick == 2 && !wp_open) { wp_open = 1; draw_wp_menu(wp_x0, wp_y0, -1); cursor_draw(); continue; }
-                if (pick == 3) { return 1; }     /* 终端：退出桌面 */
+                if (pick == 3 && !tz_open) { tz_open = 1; draw_tz_menu(tz_x0, tz_y0, -1, -1); cursor_draw(); continue; }
+                if (pick == 4) { return 1; }     /* 终端：退出桌面 */
                 continue;
             }
             /* 点外面：收摊 */
@@ -777,7 +837,7 @@ void desktop_run(void) {
         if (s != last_s) {
             last_s = s;
             read_clock();
-            draw_text(FB_W - 4 - 64, FB_H - TB_H + 1, clk_str, 15, C_BAR);
+            draw_text(FB_W - 4 - 152, FB_H - TB_H + 1, clk_str, 15, C_BAR);
         }
         int kc = kbd_getchar();
         if (kc >= 0) {

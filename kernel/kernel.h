@@ -227,7 +227,7 @@ int  disk2_get(const char *name);   /* 第二块盘 → 内存盘，0 成功 */
 #define PROG_LBA   600             /* ring 0 演示程序（裸二进制）在 600 号扇区 */
 #define PROG_SECT  8
 #define PROG_ADDR  0x200000UL      /* 程序链接的固定地址 */
-#define USER_PROG_LBA  460         /* v1.73：ELF 用户程序（ring 3）从 400 挪来——内核镜像长高，
+#define USER_PROG_LBA  480         /* v1.89.77：从 460 挪来（内核 226040B 尾 LBA 450 + 封印 452 + 账本 453 让位；v1.73 从 400 挪来）——内核镜像长高，
                                     * 封印 440、账本 450 之后干净（与 build 脚本 dd 同步改） */
 #define USER_PROG_SECT 32          /* 最多 16KB */
 #define USER_STACK_TOP 0x300000UL  /* 用户栈顶（在用户区第二个 2MB 内） */

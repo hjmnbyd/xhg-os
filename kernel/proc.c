@@ -253,6 +253,20 @@ void proc_autopsy(void) {
         probe_putint((int)(sb[3] >> 32)); probe_putc('/'); probe_putint((int)sb[3]);
         probe_putc('\n');
     }
+    /* v1.89.77 ①[litb]：[lit] 原位的字节循环读——76 系终判三读路径
+     * 三结果（u64 直读脏/字节 dump 净/probe_puts 洪流），本版把「读法
+     * 变量」与「位置/时刻变量」分离：litb 与 lit 同址相邻语句，litb
+     * 脏=位置/时刻因素；litb 净+lit 脏=u64 load 读法因素实锤。 */
+    {
+        volatile const unsigned char *lbp = (volatile const unsigned char *)(u64)fx_t_lit;
+        probe_puts("[litb] ");
+        for (int i = 0; i < 16; i++) {
+            unsigned v = lbp[i];
+            probe_putc("0123456789ABCDEF"[v >> 4]);
+            probe_putc("0123456789ABCDEF"[v & 0xF]);
+        }
+        probe_putc('\n');
+    }
     /* v1.89.75 [lit] 直读改共用符号 fx_t_lit（治本槽位，见文件头注释）+
      * 直读后立即二读同址（四件套③双读一致性检验）。 */
     {
@@ -297,22 +311,32 @@ void proc_autopsy(void) {
         }
         probe_putc('\n');
     }
-    /* v1.89.76 ③偏移读画脏区地图：fx_t_lit 起按 0/0x40/0x80/0x200/0x800
-     * 五点各直读一个 u64——脏区是整页还是局部、向哪个方向延展。 */
+    /* v1.89.77 ③[map] 错峰打印：76 系两批 [map] 整行被洪流吞（仅存
+     * #0 一条）——改五偏移各占一行独立前缀 [m0]~[m4]，每行同值读两
+     * 遍（v/v2）自校验，行间不连排降低同吞概率。 */
     {
         volatile const u64 *mp = (volatile const u64 *)(u64)fx_t_lit;
         static const unsigned long offs[5] = {0, 0x40, 0x80, 0x200, 0x800};
-        probe_puts("[map] ");
+        static char ob[17];
         for (int i = 0; i < 5; i++) {
             u64 v = *(volatile const u64 *)((const char *)mp + offs[i]);
-            char ob[17];
+            u64 v2 = *(volatile const u64 *)((const char *)mp + offs[i]);
+            char pfx[5] = { '[', 'm', (char)('0' + i), ']', 0 };
             for (int j = 0; j < 16; j++) {
                 unsigned h = (unsigned)((v >> ((15 - j) * 4)) & 0xF);
                 ob[j] = h < 10 ? '0' + (char)h : 'A' + (char)(h - 10);
             }
             ob[16] = 0;
+            probe_puts(pfx);
             probe_puts(ob);
-            probe_putc(i == 4 ? '\n' : ' ');
+            probe_putc('/');
+            for (int j = 0; j < 16; j++) {
+                unsigned h = (unsigned)((v2 >> ((15 - j) * 4)) & 0xF);
+                ob[j] = h < 10 ? '0' + (char)h : 'A' + (char)(h - 10);
+            }
+            ob[16] = 0;
+            probe_puts(ob);
+            probe_putc('\n');
         }
     }
     /* v1.89.76 ②置 AP 同步拍旗：洪流首印前一刻置位，AP 见旗即拍
@@ -322,8 +346,31 @@ void proc_autopsy(void) {
      * （D 后 E 前），serial_putint 的 buf[12] 与整链 call 压栈都是
      * 风暴上下文的栈接触点；改走 probe_puts/probe_putint（静态缓冲，
      * 不碰栈不经 serial 链）。D→E 打通=serial 链涉案实锤。 */
+    /* v1.89.77 ②夹读洪流：probe_puts(fx_t_lit) 内部是字节循环读（与
+     * [dmp] 同读法）却在 76 系洪流打出 0x5B×96——前后各插一组字节循
+     * 环读 [pre]/[pst] 夹住洪流读法本身：pre 脏=洪流前已分裂；pre 净
+     * +洪流脏+pst 净=洪流执行中单发瞬态；pst 脏=窗口延到打印后。 */
+    {
+        volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
+        probe_puts("[pre] ");
+        for (int i = 0; i < 16; i++) {
+            unsigned v = bp[i];
+            probe_putc("0123456789ABCDEF"[v >> 4]);
+            probe_putc("0123456789ABCDEF"[v & 0xF]);
+        }
+        probe_putc('\n');
+    }
     probe_puts(fx_t_lit);   /* v1.89.75：改共用符号（治本槽位） */
     probe_putint((int)sys_ticks);
+    {
+        volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
+        probe_puts(" [pst] ");
+        for (int i = 0; i < 16; i++) {
+            unsigned v = bp[i];
+            probe_putc("0123456789ABCDEF"[v >> 4]);
+            probe_putc("0123456789ABCDEF"[v & 0xF]);
+        }
+    }
     probe_putc('E');    /* v1.89.61：首组打印返回拍 */
     /* v1.89.75 四件套①后采样 C：洪流首印后立即重采四页——若打印后
      * 采样即垃圾=污染窗持续；净=打印窗口内单发瞬态。 */

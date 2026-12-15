@@ -90,11 +90,11 @@ entry16:
     ; （R=立刻救援 / N=硬闯正常 / 不按到点自动进修复模式）。
     mov si, msg_menu
     call s2_print
-    ; --- 读账本（LBA 450 → 0x5A00） ---
+    ; --- 读账本（LBA 453 → 0x5A00，v1.89.77 从 450 挪来让位内核镜像） ---
     mov word [s2_dap_count], 1
     mov word [s2_dap_seg], 0
     mov word [s2_dap_off], 0x5A00
-    mov dword [s2_dap_lba], 450
+    mov dword [s2_dap_lba], 453
     mov dl, [0x5818]
     mov si, s2_dap
     mov ah, 0x42
@@ -502,12 +502,12 @@ boot_rescue:
 .go:
     jmp s2_vbe_done              ; 回主路：跳过 VBE，切长模式
 
-; ---- v1.64：把账本（0x5A00 的 512 字节）写回 LBA 450（v1.73 让位）----
+; ---- v1.64：把账本（0x5A00 的 512 字节）写回 LBA 453（v1.89.77 从 450 挪来）----
 stat_save:
     mov word [s2_dap_count], 1
     mov word [s2_dap_seg], 0x0000
     mov word [s2_dap_off], 0x5A00
-    mov dword [s2_dap_lba], 450
+    mov dword [s2_dap_lba], 453
     mov dl, [0x5818]
     mov si, s2_dap
     mov ah, 0x43                 ; 扩展写
