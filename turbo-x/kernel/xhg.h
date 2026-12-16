@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 5
-#define XHG_VERSION_STRING "XHG Turbo X V1.5"
+#define XHG_VERSION_MINOR 6
+#define XHG_VERSION_STRING "XHG Turbo X V1.6"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -42,7 +42,8 @@ typedef enum {
 #define XHG_SYS_WAIT    10
 #define XHG_SYS_WAKE    11
 #define XHG_SYS_FWRITE  12
-#define XHG_SYS_NR_MAX  XHG_SYS_FWRITE
+#define XHG_SYS_UNLINK  13
+#define XHG_SYS_NR_MAX  XHG_SYS_UNLINK
 
 /* open() flags (native XHG64, not Linux). */
 #define XHG_O_RDONLY  0x00
@@ -161,20 +162,26 @@ i32  vfs_open(const char *path, u32 flags);
 i32  vfs_read(i32 fd, void *buf, u64 len);
 i32  vfs_write(i32 fd, const void *buf, u64 len);
 i32  vfs_close(i32 fd);
+i32  vfs_unlink(const char *path);
 void vfs_list(void);
+i32  mfs_unlink(const char *path);
 
 /* ata.c — V1.5 ATA PIO driver (LBA28, master on a given base). */
 i32  ata_probe(u16 base);
 i32  ata_read_sectors(u32 lba, u32 count, void *buf);
 i32  ata_write_sectors(u32 lba, u32 count, const void *buf);
 
-/* dmfs.c — V1.5 disk-backed MFS (superblock + directory + data sectors). */
+/* dmfs.c — V1.5 disk-backed MFS (superblock + directory + bitmap + data).
+ * V1.6: free-sector bitmap, unlink and space reclamation. */
 i32  dmfs_mount(void);
 i32  dmfs_format(void);
 i32  dmfs_create(const char *name);
 i32  dmfs_write(i32 idx, const void *buf, u64 len);
 i32  dmfs_read(i32 idx, void *buf, u64 len);
 i32  dmfs_lookup(const char *name);
+i32  dmfs_unlink(i32 idx);
+i32  dmfs_is_mounted(void);
+u32  dmfs_entry_start(i32 idx);
 void dmfs_list(void);
 
 /* shell.c — V1.5 disk MFS auto-test harnesses (only compiled with flags). */

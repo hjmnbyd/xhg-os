@@ -48,6 +48,21 @@ i32 vfs_close(i32 fd)
     return XHG_OK;
 }
 
+/* V1.6: unlink a path. When the disk MFS is mounted, delete there (freeing
+ * its sectors); otherwise fall back to the in-memory MFS. */
+i32 vfs_unlink(const char *path)
+{
+    if (!path)
+        return XHG_EFAULT;
+    if (dmfs_is_mounted()) {
+        i32 idx = dmfs_lookup(path);
+        if (idx < 0)
+            return XHG_ENOENT;
+        return dmfs_unlink(idx);
+    }
+    return mfs_unlink(path);
+}
+
 void vfs_list(void)
 {
     mfs_list();

@@ -238,6 +238,162 @@ void shell_disk_verify(void)
 }
 #endif
 
+/* V1.6: disk MFS unlink + free-sector reclamation regression. Mounts the
+ * disk, writes a.txt, unlinks it, verifies the entry is gone, then creates
+ * b.txt and checks it reuses the freed sector run. Only compiled into the
+ * XHG_AUTO_DISK_UNLINK test image. */
+#ifdef XHG_AUTO_DISK_UNLINK
+static const char ul_a[] = "XHG delete test A";
+static const char ul_b[] = "XHG delete test B";
+
+void shell_disk_unlink_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[unlink-test] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[unlink-test] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[unlink-test] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    /* Create a.txt, write, read back. */
+    i32 ia = dmfs_create("a.txt");
+    if (ia < 0) {
+        console_puts("[unlink-test] create a.txt failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_write(ia, ul_a, xhg_strlen(ul_a)) < 0) {
+        console_puts("[unlink-test] write a.txt failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    char buf[64];
+    for (int i = 0; i < 64; i++) buf[i] = 0;
+    if (dmfs_read(ia, buf, sizeof(buf) - 1) < 0) {
+        console_puts("[unlink-test] read a.txt failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (xhg_strcmp(buf, ul_a) != 0) {
+        console_puts("[unlink-test] A_READ_FAIL: ");
+        console_puts(buf);
+        console_puts("\n");
+        for (;;) asm volatile("hlt");
+    }
+    u32 a_start = dmfs_entry_start(ia);
+    console_puts("[unlink-test] A_READ_OK start=");
+    print_dec((u64)a_start);
+    console_puts("\n");
+
+    /* Unlink a.txt; the directory entry must be gone. */
+    if (dmfs_unlink(ia) != XHG_OK) {
+        console_puts("[unlink-test] unlink a.txt failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_lookup("a.txt") >= 0) {
+        console_puts("[unlink-test] A_STILL_PRESENT\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[unlink-test] A_UNLINK_OK\n");
+
+    /* Unlinking a missing file returns ENOENT. */
+    if (dmfs_unlink(dmfs_lookup("nope.txt")) != XHG_ENOENT) {
+        console_puts("[unlink-test] MISSING_UNLINK_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    /* Create b.txt; it must reuse the freed run at a_start. */
+    i32 ib = dmfs_create("b.txt");
+    if (ib < 0) {
+        console_puts("[unlink-test] create b.txt failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_write(ib, ul_b, xhg_strlen(ul_b)) < 0) {
+        console_puts("[unlink-test] write b.txt failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    for (int i = 0; i < 64; i++) buf[i] = 0;
+    if (dmfs_read(ib, buf, sizeof(buf) - 1) < 0) {
+        console_puts("[unlink-test] read b.txt failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (xhg_strcmp(buf, ul_b) != 0) {
+        console_puts("[unlink-test] B_READ_FAIL: ");
+        console_puts(buf);
+        console_puts("\n");
+        for (;;) asm volatile("hlt");
+    }
+    u32 b_start = dmfs_entry_start(ib);
+    if (b_start != a_start) {
+        console_puts("[unlink-test] REUSE_FAIL b_start=");
+        print_dec((u64)b_start);
+        console_puts(" expected=");
+        print_dec((u64)a_start);
+        console_puts("\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[unlink-test] REUSE_OK start=");
+    print_dec((u64)b_start);
+    console_puts("\n");
+
+    console_puts("[unlink-test] DISK_UNLINK_OK\n");
+    for (;;) asm volatile("hlt");
+}
+#endif
+
+/* V1.6: persistence verify after a second boot against the same disk. a.txt
+ * must stay deleted and b.txt must still read back. Only compiled into the
+ * XHG_AUTO_DISK_UNLINK_VERIFY test image. */
+#ifdef XHG_AUTO_DISK_UNLINK_VERIFY
+void shell_disk_unlink_verify(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[unlink-verify] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[unlink-verify] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_lookup("a.txt") >= 0) {
+        console_puts("[unlink-verify] A_RESURRECTED\n");
+        for (;;) asm volatile("hlt");
+    }
+    i32 ib = dmfs_lookup("b.txt");
+    if (ib < 0) {
+        console_puts("[unlink-verify] b.txt not found\n");
+        for (;;) asm volatile("hlt");
+    }
+    char buf[64];
+    for (int i = 0; i < 64; i++) buf[i] = 0;
+    if (dmfs_read(ib, buf, sizeof(buf) - 1) < 0) {
+        console_puts("[unlink-verify] read failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (xhg_strcmp(buf, "XHG delete test B") == 0) {
+        console_puts("[unlink-verify] DISK_UNLINK_PERSIST_OK: ");
+        console_puts(buf);
+        console_puts("\n");
+    } else {
+        console_puts("[unlink-verify] DISK_UNLINK_PERSIST_FAIL: ");
+        console_puts(buf);
+        console_puts("\n");
+    }
+    for (;;) asm volatile("hlt");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

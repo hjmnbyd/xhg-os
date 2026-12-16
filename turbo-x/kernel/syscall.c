@@ -157,6 +157,27 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
     case XHG_SYS_CLOSE:
         return (u64)vfs_close((i32)a1);
 
+    case XHG_SYS_UNLINK: {
+        /* V1.6: validate the user path byte-by-byte and copy it into a kernel
+         * buffer before unlinking, same as OPEN. */
+        if (!user_range_ok(a1, 1))
+            return (u64)XHG_EFAULT;
+        char path[32];
+        u64 i = 0;
+        const char *up = (const char *)a1;
+        for (; i < sizeof(path) - 1; i++) {
+            if (!user_range_ok(a1 + i, 1))
+                return (u64)XHG_EFAULT;
+            path[i] = up[i];
+            if (path[i] == '\0')
+                break;
+        }
+        path[i] = '\0';
+        if (i == 0)
+            return (u64)XHG_EINVAL;
+        return (u64)vfs_unlink(path);
+    }
+
     case XHG_SYS_GETPID:
         if (uproc_is_running())
             return (u64)uproc_current_pid();

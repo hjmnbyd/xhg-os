@@ -41,6 +41,12 @@ void kmain(void)
 #elif defined(XHG_AUTO_DISK_VERIFY)
     /* V1.5: disk MFS persistence verify (test image only). */
     shell_disk_verify();
+#elif defined(XHG_AUTO_DISK_UNLINK)
+    /* V1.6: disk MFS unlink + sector reclamation regression (test image). */
+    shell_disk_unlink_test();
+#elif defined(XHG_AUTO_DISK_UNLINK_VERIFY)
+    /* V1.6: unlink persistence verify after a second boot (test image). */
+    shell_disk_unlink_verify();
 #else
     shell_run_line("help");
 #endif

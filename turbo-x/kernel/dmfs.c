@@ -1,22 +1,28 @@
-/* XHG Turbo X V1.5 — disk-backed MFS.
+/* XHG Turbo X V1.6 — disk-backed MFS.
  *
  * Layout on the ATA disk (512-byte sectors):
  *   sector 0      : superblock (magic "XHGMFS1", version, file_count,
  *                   next_free data sector, data_start)
  *   sectors 1..2  : directory, 16 entries x 64 bytes
- *   sector 3..    : file data, allocated contiguously from next_free
+ *   sectors 3..4  : free-sector bitmap (2 sectors = 8192 bits, one bit per
+ *                   data sector starting at DMFS_DATA_START)
+ *   sector 5..    : file data, allocated contiguously from the bitmap
  *
- * The directory and superblock are cached in RAM and flushed on every change;
- * data is read/written straight to disk. Mount formats the disk if the magic
- * is absent, so a blank disk is ready on first boot.
+ * The directory, superblock and bitmap are cached in RAM and flushed on every
+ * change; data is read/written straight to disk. Mount formats the disk if the
+ * magic or version is absent, so a blank disk is ready on first boot.
+ *
+ * V1.6: unlink() clears the directory entry and frees its sectors back into
+ * the bitmap; a later create/write reuses the freed run instead of appending.
  */
 #include "xhg.h"
 
 #define DMFS_MAGIC      "XHGMFS1"
-#define DMFS_VERSION    1
+#define DMFS_VERSION    2
 #define DMFS_MAX_FILES  16
 #define DMFS_DIR_SECTORS 2
-#define DMFS_DATA_START 3
+#define DMFS_BITMAP_SECTORS 2
+#define DMFS_DATA_START 5
 #define DMFS_ENTRY_SIZE 64
 
 struct dmfs_sb {
@@ -38,9 +44,82 @@ struct dmfs_entry {
 };
 
 static struct dmfs_entry dir[DMFS_MAX_FILES];
+static u8 bitmap[DMFS_BITMAP_SECTORS * 512];
 static u32 dmfs_next_free;
 static int dmfs_mounted;
 static u8 sector_buf[512] __attribute__((aligned(4)));
+
+/* ---- free-sector bitmap ---- */
+
+static u32 bm_max_bits(void)
+{
+    return (u32)DMFS_BITMAP_SECTORS * 512 * 8;
+}
+
+static void bm_set(u32 sector)
+{
+    u32 bit = sector - DMFS_DATA_START;
+    if (bit >= bm_max_bits())
+        return;
+    bitmap[bit >> 3] |= (u8)(1u << (bit & 7));
+}
+
+static void bm_clear(u32 sector)
+{
+    u32 bit = sector - DMFS_DATA_START;
+    if (bit >= bm_max_bits())
+        return;
+    bitmap[bit >> 3] &= (u8)~(1u << (bit & 7));
+}
+
+static int bm_test(u32 sector)
+{
+    u32 bit = sector - DMFS_DATA_START;
+    if (bit >= bm_max_bits())
+        return 0;
+    return (bitmap[bit >> 3] >> (bit & 7)) & 1;
+}
+
+static void dmfs_flush_bitmap(void)
+{
+    for (u32 s = 0; s < DMFS_BITMAP_SECTORS; s++) {
+        xhg_memcpy(sector_buf, &bitmap[s * 512], 512);
+        ata_write_sectors(3 + s, 1, sector_buf);
+    }
+}
+
+/* Allocate n consecutive free sectors; returns start sector or -1. */
+static i32 dmfs_alloc_run(u32 n)
+{
+    if (n == 0)
+        return -1;
+    u32 maxbit = bm_max_bits();
+    for (u32 s = DMFS_DATA_START; s < DMFS_DATA_START + maxbit; s++) {
+        if (bm_test(s))
+            continue;
+        u32 run = 0;
+        for (u32 k = 0; k < n; k++) {
+            if (s + k >= DMFS_DATA_START + maxbit || bm_test(s + k))
+                break;
+            run++;
+        }
+        if (run == n) {
+            for (u32 k = 0; k < n; k++)
+                bm_set(s + k);
+            if (s + n > dmfs_next_free)
+                dmfs_next_free = s + n;
+            return (i32)s;
+        }
+        s += run;
+    }
+    return -1;
+}
+
+static void dmfs_free_run(u32 start, u32 n)
+{
+    for (u32 k = 0; k < n; k++)
+        bm_clear(start + k);
+}
 
 static void dmfs_flush_dir(void)
 {
@@ -73,8 +152,11 @@ i32 dmfs_format(void)
         dir[i].size = 0;
         dir[i].name[0] = '\0';
     }
+    for (u32 i = 0; i < sizeof(bitmap); i++)
+        bitmap[i] = 0;
     dmfs_next_free = DMFS_DATA_START;
     dmfs_flush_dir();
+    dmfs_flush_bitmap();
     dmfs_flush_sb();
     dmfs_mounted = 1;
     return XHG_OK;
@@ -85,7 +167,7 @@ i32 dmfs_mount(void)
     if (ata_read_sectors(0, 1, sector_buf) != XHG_OK)
         return XHG_EIO;
     struct dmfs_sb *sb = (struct dmfs_sb *)sector_buf;
-    if (xhg_strcmp(sb->magic, DMFS_MAGIC) != 0)
+    if (xhg_strcmp(sb->magic, DMFS_MAGIC) != 0 || sb->version != DMFS_VERSION)
         return dmfs_format();
 
     /* Load directory sectors 1..2 into RAM. */
@@ -93,6 +175,12 @@ i32 dmfs_mount(void)
         if (ata_read_sectors(1 + s, 1, sector_buf) != XHG_OK)
             return XHG_EIO;
         xhg_memcpy(&dir[s * 8], sector_buf, 512);
+    }
+    /* Load bitmap sectors 3..4 into RAM. */
+    for (u32 s = 0; s < DMFS_BITMAP_SECTORS; s++) {
+        if (ata_read_sectors(3 + s, 1, sector_buf) != XHG_OK)
+            return XHG_EIO;
+        xhg_memcpy(&bitmap[s * 512], sector_buf, 512);
     }
     dmfs_next_free = sb->next_free;
     dmfs_mounted = 1;
@@ -138,12 +226,20 @@ i32 dmfs_write(i32 idx, const void *buf, u64 len)
     if (len > 4096)
         return XHG_ERANGE;
 
-    if (dir[idx].start == 0) {
-        u32 sectors = (u32)((len + 511) / 512);
-        if (sectors == 0) sectors = 1;
-        dir[idx].start = dmfs_next_free;
-        dmfs_next_free += sectors;
+    u32 sectors = (u32)((len + 511) / 512);
+    if (sectors == 0)
+        sectors = 1;
+
+    /* Rewrite: allocate the new run first so a failed allocation keeps the
+     * old data intact; only then free the old run. */
+    i32 new_start = dmfs_alloc_run(sectors);
+    if (new_start < 0)
+        return XHG_ENOMEM;
+    if (dir[idx].start != 0) {
+        u32 old_sectors = (dir[idx].size + 511) / 512;
+        dmfs_free_run(dir[idx].start, old_sectors);
     }
+    dir[idx].start = (u32)new_start;
 
     /* Write data in 512-byte chunks; zero-fill the last sector. */
     u64 off = 0;
@@ -159,6 +255,7 @@ i32 dmfs_write(i32 idx, const void *buf, u64 len)
     }
     dir[idx].size = (u32)len;
     dmfs_flush_dir();
+    dmfs_flush_bitmap();
     dmfs_flush_sb();
     return (i32)len;
 }
@@ -182,6 +279,38 @@ i32 dmfs_read(i32 idx, void *buf, u64 len)
         off += chunk;
     }
     return (i32)len;
+}
+
+/* V1.6: delete a file, free its sectors back into the bitmap and clear the
+ * directory entry. Returns XHG_ENOENT for a missing entry. */
+i32 dmfs_unlink(i32 idx)
+{
+    if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used)
+        return XHG_ENOENT;
+    if (dir[idx].start != 0) {
+        u32 sectors = (dir[idx].size + 511) / 512;
+        dmfs_free_run(dir[idx].start, sectors);
+    }
+    dir[idx].used = 0;
+    dir[idx].start = 0;
+    dir[idx].size = 0;
+    dir[idx].name[0] = '\0';
+    dmfs_flush_dir();
+    dmfs_flush_bitmap();
+    dmfs_flush_sb();
+    return XHG_OK;
+}
+
+i32 dmfs_is_mounted(void)
+{
+    return dmfs_mounted;
+}
+
+u32 dmfs_entry_start(i32 idx)
+{
+    if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used)
+        return 0;
+    return dir[idx].start;
 }
 
 void dmfs_list(void)

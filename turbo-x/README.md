@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V1.5 — ATA PIO 驱动 + 磁盘 MFS（文件落盘，重启后仍在）**
+**版本：V1.6 — 磁盘 MFS 删除与空间回收（unlink 后扇区可复用）**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.5 新增 ATA PIO 驱动和磁盘版 MFS：文件写到第二块 IDE 磁盘的扇区上，第二次启动挂载同一磁盘即可读回，不再只存在于内存。新增 `XHG_AUTO_DISK` / `XHG_AUTO_DISK_VERIFY` 测试镜像。此前 V1.4 把 ring-3 异常与内核故障分开处理（用户越界访问被杀死、内核继续调度），V1.3 补齐 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.6 给磁盘 MFS 补上 unlink：删除文件时清目录项并把扇区还回空闲位图，后续写入复用被释放的扇区；原生 `UNLINK` 系统调用（13）接入 VFS。新增 `XHG_AUTO_DISK_UNLINK` / `XHG_AUTO_DISK_UNLINK_VERIFY` 测试镜像。此前 V1.5 新增 ATA PIO 驱动和磁盘版 MFS：文件写到第二块 IDE 磁盘的扇区上，第二次启动挂载同一磁盘即可读回，不再只存在于内存；V1.4 把 ring-3 异常与内核故障分开处理（用户越界访问被杀死、内核继续调度），V1.3 补齐 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
 
 ## 设计边界
 
@@ -31,7 +31,7 @@ turbo-x/
 │   ├── proc.c        # 进程表、轮询调度、抢占式切换与等待唤醒
 │   ├── timer.c       # PIT 通道 0 与 IRQ0 滴答
 │   ├── mfs.c         # 内存文件系统
-│   ├── dmfs.c        # V1.5 磁盘 MFS（超级块/目录/数据扇区）
+│   ├── dmfs.c        # V1.6 磁盘 MFS（超级块/目录/空闲位图/数据扇区，unlink 回收）
 │   ├── ata.c         # V1.5 ATA PIO 驱动（LBA28）
 │   ├── vfs.c         # 文件描述符与 VFS 包装
 │   ├── elf.c         # ELF64 头校验与 PT_LOAD 段装载
@@ -67,6 +67,8 @@ XHG_AUTO_USER=1 ./build.sh   # ring-3 用户程序回归，出 floppy_user.img
 XHG_AUTO_FAULT=1 ./build.sh # V1.4 ring-3 故障隔离回归，出 floppy_fault.img
 XHG_AUTO_DISK=1 ./build.sh  # V1.5 磁盘 MFS 写/读回，出 floppy_disk.img
 XHG_AUTO_DISK_VERIFY=1 ./build.sh # V1.5 磁盘持久化校验，出 floppy_disk_verify.img
+XHG_AUTO_DISK_UNLINK=1 ./build.sh # V1.6 删除+扇区回收回归，出 floppy_unlink.img
+XHG_AUTO_DISK_UNLINK_VERIFY=1 ./build.sh # V1.6 删除持久化校验，出 floppy_unlink_verify.img
 ```
 
 `XHG_AUTO_TEST` 启动后自动创建 spin 任务、跨多个 PIT 量子抢占，打印 `preempt_switches` 与退出码后停机；`XHG_AUTO_USER` 自动跑 u_a/u_b/u_c/u_d；`XHG_AUTO_FAULT` 跑 u_e（读内核页触发 #PF，被杀 exit=270）与 u_a（正常 exit=0），验证故障被 containment、系统继续调度。
@@ -79,6 +81,8 @@ qemu-system-x86_64 -accel tcg -machine pc -cpu core2duo -m 128M -net none \
   -drive file=disk.img,format=raw,if=ide,index=2 \
   -display none -serial file:disk.log -no-reboot
 ```
+
+V1.6 删除回收测试用同一数据盘：写盘轮 `XHG_AUTO_DISK_UNLINK`（`floppy_unlink.img`）验证删除与扇区复用，持久化轮 `XHG_AUTO_DISK_UNLINK_VERIFY`（`floppy_unlink_verify.img`）二次启动确认删除不复活。
 
 QEMU TCG 启动回归（无 KVM，软件模拟）：
 
@@ -119,8 +123,12 @@ qemu-system-x86_64 -cpu core2duo -m 128M -no-reboot -boot order=c \
 | 9 | `XHG_SYS_GETPID` | 返回当前进程号 |
 | 10 | `XHG_SYS_WAIT` | 按通道阻塞当前任务 |
 | 11 | `XHG_SYS_WAKE` | 唤醒匹配通道的阻塞任务 |
+| 12 | `XHG_SYS_FWRITE` | 向已打开文件写入字节 |
+| 13 | `XHG_SYS_UNLINK` | 删除文件（磁盘 MFS 回收扇区） |
 
 ## 当前状态
+
+V1.6 实现磁盘 MFS 删除与空间回收：`dmfs.c` 新增扇区 3–4 空闲位图，`dmfs_unlink` 清目录项并把扇区还回位图，`dmfs_write` 重写时先分配新 run 再释放旧 run；原生 `UNLINK(13)` 经 VFS 接入。QEMU TCG 实测删除轮 `A_UNLINK_OK`、`REUSE_OK start=5`（b.txt 复用 a.txt 释放的扇区），二次启动 `DISK_UNLINK_PERSIST_OK`；原有用户/故障/spin/磁盘回归全部通过。
 
 V1.5 实现 ATA PIO 驱动与磁盘 MFS：`ata.c` 用 LBA28 PIO 读写第二块 IDE 磁盘，`dmfs.c` 在扇区 0 超级块、扇区 1–2 目录、扇区 3 起数据区的布局上落盘文件。QEMU TCG 实测写盘轮 `DISK_READ_OK`，第二次启动挂载同一磁盘 `DISK_PERSIST_OK`；原有用户/故障/spin 回归全部通过。
 
@@ -134,4 +142,4 @@ V1.1 实现 ring-3 多任务与抢占式调度：每个用户进程独立 PML4�
 
 V1.0 落地 ELF64 段装载与 ring-3 用户态：`elf_load_user` 解析 PT_LOAD 并映射到用户地址空间，int 0x80 门（DPL=3）把用户调用送入 `xhg_syscall_entry`。
 
-尚未落地：用户态内存隔离的进一步加固（当前内核映射在用户 PML4 中为 supervisor-only，ring-3 访问已会 #PF；后续可做用户页表与内核页表完全分离、内核栈不映射进用户地址空间）、真实硬件/多 CPU 下的内核态抢占回归、磁盘 MFS 的目录项删除/回收与多文件并发分配。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
+尚未落地：用户态内存隔离的进一步加固（当前内核映射在用户 PML4 中为 supervisor-only，ring-3 访问已会 #PF；后续可做用户页表与内核页表完全分离、内核栈不映射进用户地址空间）、真实硬件/多 CPU 下的内核态抢占回归、磁盘 MFS 的多文件并发分配与删除后的碎片整理。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。

@@ -26,6 +26,12 @@ elif [ "${XHG_AUTO_DISK:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_DISK_VERIFY:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_DISK_VERIFY"
     IMG_NAME="floppy_disk_verify.img"
+elif [ "${XHG_AUTO_DISK_UNLINK:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_DISK_UNLINK"
+    IMG_NAME="floppy_unlink.img"
+elif [ "${XHG_AUTO_DISK_UNLINK_VERIFY:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_DISK_UNLINK_VERIFY"
+    IMG_NAME="floppy_unlink_verify.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 

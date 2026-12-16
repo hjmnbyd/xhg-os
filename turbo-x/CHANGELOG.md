@@ -1,5 +1,32 @@
 # XHG Turbo X 更新记录
 
+## V1.6 — 2026-12-17
+
+### 磁盘 MFS 删除与空间回收：unlink 后扇区可复用
+
+V1.5 的磁盘 MFS 只顺序追加分配，文件删除后扇区无法回收。本版补上目录项删除、空闲扇区位图和回收复用，并把原生 `UNLINK` 系统调用接入 VFS。
+
+- **`kernel/dmfs.c`（重写）**：磁盘布局改为扇区 0 超级块、扇区 1–2 目录、扇区 3–4 空闲位图（2 扇区 = 8192 bit，每 bit 对应一个数据扇区）、扇区 5 起数据；超级块版本升到 2，旧格式盘自动格式化。新增 `dmfs_alloc_run`（位图扫描连续空闲扇区）、`dmfs_free_run`、`dmfs_unlink`（清目录项并把扇区还回位图）；`dmfs_write` 重写时先分配新 run、成功后再释放旧 run，避免分配失败丢数据；挂载时加载位图。
+- **`kernel/mfs.c` / `kernel/vfs.c`**：内存 MFS 新增 `mfs_unlink`；`vfs_unlink` 在磁盘 MFS 已挂载时走 `dmfs_unlink`，否则走内存 MFS。
+- **`kernel/syscall.c`**：新增原生调用 `XHG_SYS_UNLINK`（13），路径逐字节校验并拷进内核缓冲，与 OPEN 一致。
+- **`kernel/shell.c`**：新增 `shell_disk_unlink_test`（`-DXHG_AUTO_DISK_UNLINK`）与 `shell_disk_unlink_verify`（`-DXHG_AUTO_DISK_UNLINK_VERIFY`）。前者写 `a.txt` 读回、unlink 后确认目录项消失、删除不存在文件返回 ENOENT，再写 `b.txt` 验证复用被释放的扇区；后者第二次启动确认 `a.txt` 未复活、`b.txt` 仍可读回。
+- **`kernel/main.c` / `build.sh`**：新增 `XHG_AUTO_DISK_UNLINK`、`XHG_AUTO_DISK_UNLINK_VERIFY` 测试镜像 `floppy_unlink.img` / `floppy_unlink_verify.img`。
+- **`kernel/xhg.h`**：版本升到 V1.6，新增 `XHG_SYS_UNLINK` 与 dmfs/vfs/mfs 接口声明。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67461120 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM，IDE 启动 + 第二块 IDE 磁盘）：
+  - 删除轮：`A_READ_OK start=5` → `A_UNLINK_OK` → `REUSE_OK start=5`（b.txt 复用 a.txt 释放的扇区）→ `DISK_UNLINK_OK`。
+  - 持久化轮：第二次启动挂载同一磁盘，`a.txt` 未复活，`b.txt` 读回 `XHG delete test B`，`DISK_UNLINK_PERSIST_OK`。
+  - 回归：`XHG_AUTO_USER` 四进程全部 exit=0、u_c 写 u_d 读回；`XHG_AUTO_FAULT` u_e exit=270、u_a exit=0；`XHG_AUTO_TEST` preempt_switches=7、exit=0；`XHG_AUTO_DISK` 写读 `DISK_READ_OK`、`DISK_PERSIST_OK`；默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 用户态内存隔离进一步加固：用户页表与内核页表完全分离、内核栈不映射进用户地址空间。
+- 内核态 spin 任务在真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理（当前位图顺序分配，不做压缩）。
+
 ## V1.5 — 2026-12-16
 
 ### ATA PIO 驱动 + 磁盘 MFS：文件落到磁盘，重启后仍在

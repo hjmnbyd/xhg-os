@@ -63,6 +63,20 @@ i32 mfs_read(i32 fd, void *buf, u64 len)
     return (i32)len;
 }
 
+/* V1.6: delete an in-memory file. Returns XHG_ENOENT when absent. */
+i32 mfs_unlink(const char *path)
+{
+    if (!path)
+        return XHG_EINVAL;
+    i32 idx = mfs_lookup(path);
+    if (idx < 0)
+        return XHG_ENOENT;
+    files[idx].used = 0;
+    files[idx].size = 0;
+    files[idx].name[0] = '\0';
+    return XHG_OK;
+}
+
 void mfs_list(void)
 {
     for (u32 i = 0; i < XHG_MAX_FILES; i++) {
