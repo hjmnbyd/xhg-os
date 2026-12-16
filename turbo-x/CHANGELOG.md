@@ -1,5 +1,33 @@
 # XHG Turbo X 更新记录
 
+## V1.4 — 2026-12-16
+
+### ring-3 故障隔离：用户进程异常被杀，内核继续调度
+
+V1.3 遗留「用户态内存隔离加固」。此前 ring-3 触发任何异常都会直接进入内核异常处理器并停机，一个越界访问的用户程序会拖垮整个系统。本版把 ring-3 故障与内核故障分开处理：用户态异常被 containment，杀掉肇事进程并切到下一个 READY 进程，内核态故障仍受控停机。
+
+- **`kernel/idt.c`**：`xhg_exception_handler` 改为返回帧指针。检测 `frame->cs & 3 == 3` 且当前有用户进程在跑时，打印 vector/error/rip，以 `0x100 + vector` 作为故障退出码调用 `uproc_exit`，返回下一进程帧；无进程剩余时走 `user_exit_halt`。内核态故障保持原受控停机。
+- **`kernel/isr.S`**：异常公共入口在 `call xhg_exception_handler` 后检查返回值，非零则切换栈到下一进程保存帧，再 pop/iretq，与 IRQ/syscall 切换路径一致。
+- **`kernel/uproc.c`**：新增 `uproc_exit_code_by_pid`（按 pid 查退出码）与 `uproc_dump_codes`（转储所有非 FREE 进程的 pid/name/state/exit），供故障自动测试核对。
+- **`kernel/user.c`**：`user_exit_halt` 停机前调用 `uproc_dump_codes`，打印每个进程的退出码。
+- **`user/u_e.S`（新增）**：故障探针，ring-3 直接读内核只读页 `0x4000000`，预期触发 #PF（vector=14，error=5，U/S 违例）；若读成功则打印隔离失效并 exit 0。
+- **`kernel/shell.c`**：新增 `shell_fault_test`（仅 `-DXHG_AUTO_FAULT` 编译），创建 u_e 与良性伴生进程 u_a，进入调度后由故障处理器杀 u_e、u_a 继续跑完。
+- **`kernel/main.c` / `build.sh`**：新增 `XHG_AUTO_FAULT` 测试镜像 `floppy_fault.img`，用户程序构建循环加入 u_e。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67457024 < 0x4500000）；`build/` 不进 Git。
+- QEMU TCG（core2duo、128M、无 KVM）：
+  - 故障回归 3 轮：u_e 读 `0x4000000` 触发 `[XHG user fault] vector=14 error=5 rip=700000000007`，被杀死 exit=270（0x100+14）；u_a 打印 6 次后 exit=0；`uproc_dump_codes` 显示 u_e exit=270、u_a exit=0，系统干净停机，无三重故障。
+  - 用户回归 2 轮：u_a/u_b/u_c/u_d 全部 exit=0，u_c 写 `test.txt`、u_d 读回 `XHG file write OK`，零 #GP/#PF/#DF。
+  - spin 抢占回归：`preempt_switches=7`、exit code=0；干净镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 镜像内 MFS 文件布局（需 ATA PIO 驱动 + 磁盘文件系统）。
+- 用户态内存隔离的进一步加固：当前内核映射在用户 PML4 中为 supervisor-only，ring-3 访问已会 #PF；后续可考虑用户页表与内核页表完全分离、内核栈不映射进用户地址空间。
+- 内核态 spin 任务在真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+
 ## V1.3 — 2026-12-16
 
 ### 内核态 spin 任务 tick 抢占回归 + 用户 ELF 单段链接脚本

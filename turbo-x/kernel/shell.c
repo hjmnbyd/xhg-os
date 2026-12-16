@@ -92,6 +92,53 @@ void shell_auto_test(void)
     }
 }
 
+/* V1.4: ring-3 fault isolation regression. Only compiled into the fault test
+ * image via -DXHG_AUTO_FAULT. Creates u_e (deliberately reads kernel-only
+ * memory -> #PF) and u_a (benign, yields and exits 0). The fault handler kills
+ * u_e with code 0x100+vector and switches to u_a; when all processes exit,
+ * user_exit_halt dumps every exit code. */
+#ifdef XHG_AUTO_FAULT
+extern const u8 _binary_u_e_elf_start[];
+extern const u8 _binary_u_e_elf_end[];
+extern const u8 _binary_u_a_elf_start[];
+extern const u8 _binary_u_a_elf_end[];
+
+void shell_fault_test(void)
+{
+    uproc_init();
+
+    u64 e_size = (u64)_binary_u_e_elf_end - (u64)_binary_u_e_elf_start;
+    i32 pe = uproc_create("u_e", _binary_u_e_elf_start, e_size);
+    if (pe < 0) {
+        console_puts("[fault-test] u_e create failed\n");
+        for (;;)
+            asm volatile("hlt");
+    }
+
+    u64 a_size = (u64)_binary_u_a_elf_end - (u64)_binary_u_a_elf_start;
+    i32 pa = uproc_create("u_a", _binary_u_a_elf_start, a_size);
+    if (pa < 0) {
+        console_puts("[fault-test] u_a create failed\n");
+        for (;;)
+            asm volatile("hlt");
+    }
+
+    console_puts("[fault-test] launched u_e pid=");
+    print_dec((u64)pe);
+    console_puts(" u_a pid=");
+    print_dec((u64)pa);
+    console_puts("\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[fault-test] no ready process\n");
+        for (;;)
+            asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

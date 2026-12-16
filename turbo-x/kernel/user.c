@@ -38,6 +38,9 @@ void user_exit_halt(void)
             console_putc(tmp[--n]);
     }
     console_puts("\n");
+    /* V1.4: dump per-process exit codes so the fault auto-test can verify the
+     * killed probe's fault code alongside the companion's normal exit. */
+    uproc_dump_codes();
     for (;;)
         asm volatile("hlt");
 }

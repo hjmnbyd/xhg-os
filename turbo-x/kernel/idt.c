@@ -98,43 +98,77 @@ void idt_init(void)
     asm volatile("lidt %0" :: "m"(idtr));
 }
 
-void xhg_exception_handler(struct xhg_frame *frame)
+/* Compact decimal/hex output keeps this skeleton free of printf. */
+static void exc_print_dec(u64 v)
 {
-    if (!frame)
-        return;
-    xhg_exit_code = (i32)frame->vector;
-    console_puts("\n[XHG exception] vector=");
-    /* Compact decimal output keeps this skeleton free of printf. */
-    u64 v = frame->vector;
+    char tmp[24];
     i32 n = 0;
     if (v == 0) {
         console_putc('0');
-    } else {
-        char tmp[24];
-        while (v) {
-            tmp[n++] = (char)('0' + v % 10);
-            v /= 10;
-        }
-        while (n > 0)
-            console_putc(tmp[--n]);
+        return;
     }
-    console_puts(" error=");
-    v = frame->error;
-    n = 0;
+    while (v) {
+        tmp[n++] = (char)('0' + v % 10);
+        v /= 10;
+    }
+    while (n > 0)
+        console_putc(tmp[--n]);
+}
+
+static void exc_print_hex(u64 v)
+{
+    char tmp[24];
+    i32 n = 0;
     if (v == 0) {
         console_putc('0');
-    } else {
-        char tmp[24];
-        while (v) {
-            tmp[n++] = (char)('0' + v % 10);
-            v /= 10;
-        }
-        while (n > 0)
-            console_putc(tmp[--n]);
+        return;
     }
+    while (v) {
+        tmp[n++] = "0123456789abcdef"[v & 0xF];
+        v >>= 4;
+    }
+    while (n > 0)
+        console_putc(tmp[--n]);
+}
+
+/* V1.4: exception entry. Returns the next user process frame to switch to
+ * (non-zero) when a ring-3 fault was contained; 0 means halt/stay. */
+u64 xhg_exception_handler(struct xhg_frame *frame)
+{
+    if (!frame)
+        return 0;
+
+    /* Ring-3 fault containment: a user process that touches kernel memory or
+     * executes a bad instruction is killed with a fault code and the scheduler
+     * switches to the next READY process; the kernel keeps running. */
+    if ((frame->cs & 3) == 3 && uproc_is_running()) {
+        console_puts("\n[XHG user fault] vector=");
+        exc_print_dec(frame->vector);
+        console_puts(" error=");
+        exc_print_dec(frame->error);
+        console_puts(" rip=");
+        exc_print_hex(frame->rip);
+        console_puts("\n");
+
+        i32 code = 0x100 + (i32)frame->vector;
+        xhg_exit_code = code;
+        u64 next = uproc_exit(code);
+        if (next)
+            return next;
+        /* No process left: halt via the shared exit path. */
+        user_exit_halt();
+        return 0;
+    }
+
+    /* Kernel fault: fatal, halt instead of returning into a faulting context. */
+    xhg_exit_code = (i32)frame->vector;
+    console_puts("\n[XHG exception] vector=");
+    exc_print_dec(frame->vector);
+    console_puts(" error=");
+    exc_print_dec(frame->error);
     console_puts("\n");
 
-    /* Fatal exception: halt instead of returning into a faulting context. */
     for (;;)
         asm volatile("hlt");
+    return 0;
 }

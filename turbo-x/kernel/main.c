@@ -32,6 +32,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_USER)
     /* V1.3: ring-3 user-program regression (test image only). */
     user_launch();
+#elif defined(XHG_AUTO_FAULT)
+    /* V1.4: ring-3 fault isolation regression (test image only). */
+    shell_fault_test();
 #else
     shell_run_line("help");
 #endif

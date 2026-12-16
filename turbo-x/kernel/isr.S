@@ -68,6 +68,12 @@ xhg_isr_common:
     mov %rsp, %rdi
     call xhg_exception_handler
 
+    /* V1.4: a contained ring-3 fault returns the next user process frame;
+     * switch stacks before restoring so iretq resumes that process. */
+    test %rax, %rax
+    jz .exc_no_switch
+    mov %rax, %rsp
+.exc_no_switch:
     pop %rax
     pop %rbx
     pop %rcx

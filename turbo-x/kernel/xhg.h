@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 3
-#define XHG_VERSION_STRING "XHG Turbo X V1.3"
+#define XHG_VERSION_MINOR 4
+#define XHG_VERSION_STRING "XHG Turbo X V1.4"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -90,7 +90,8 @@ struct xhg_frame {
 };
 void idt_init(void);
 void idt_set_gate(u32 vector, void *handler, u8 dpl);
-void xhg_exception_handler(struct xhg_frame *frame);
+/* V1.4: returns the next user process frame to switch to (0 = halt/stay). */
+u64 xhg_exception_handler(struct xhg_frame *frame);
 
 /* mm.c */
 void mm_init(void);
@@ -180,6 +181,9 @@ u64  uproc_yield(struct xhg_frame *frame);
 i32  uproc_current_pid(void);
 i32  uproc_is_running(void);
 void uproc_list(void);
+/* V1.4: per-process exit code lookup and full code dump for the fault test. */
+i32  uproc_exit_code_by_pid(i32 pid);
+void uproc_dump_codes(void);
 
 /* switch.S: load a saved frame and iretq (used to enter the first user task). */
 void xhg_iretq_frame(u64 frame_ptr);
@@ -188,6 +192,8 @@ void xhg_iretq_frame(u64 frame_ptr);
 void shell_run_line(const char *line);
 /* V1.3: auto-test harness, only compiled with -DXHG_AUTO_TEST. */
 void shell_auto_test(void);
+/* V1.4: ring-3 fault isolation test, only compiled with -DXHG_AUTO_FAULT. */
+void shell_fault_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

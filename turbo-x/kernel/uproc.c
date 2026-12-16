@@ -217,6 +217,54 @@ i32 uproc_is_running(void)
     return (up_current >= 0 && up[up_current].state == UPROC_RUNNING) ? 1 : 0;
 }
 
+/* Forward declaration: state name helper defined below. */
+static const char *uproc_state_name(u32 s);
+
+/* V1.4: look up a process's exit code by pid (fault test verification). */
+i32 uproc_exit_code_by_pid(i32 pid)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        if ((i32)up[i].pid == pid)
+            return up[i].exit_code;
+    }
+    return -1;
+}
+
+/* V1.4: dump every non-free process's pid/name/state/exit code. Called from
+ * user_exit_halt so the fault auto-test can read the killed process's code. */
+void uproc_dump_codes(void)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        if (up[i].state == UPROC_FREE)
+            continue;
+        console_puts("[uproc] pid=");
+        char tmp[12];
+        i32 n = 0;
+        u64 v = (u64)up[i].pid;
+        while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
+        while (n > 0) console_putc(tmp[--n]);
+        console_puts(" name=");
+        console_puts(up[i].name);
+        console_puts(" state=");
+        console_puts(uproc_state_name(up[i].state));
+        console_puts(" exit=");
+        i32 code = up[i].exit_code;
+        if (code < 0) {
+            console_putc('-');
+            code = -code;
+        }
+        n = 0;
+        v = (u64)code;
+        if (v == 0) {
+            console_putc('0');
+        } else {
+            while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
+            while (n > 0) console_putc(tmp[--n]);
+        }
+        console_puts("\n");
+    }
+}
+
 static const char *uproc_state_name(u32 s)
 {
     switch (s) {
