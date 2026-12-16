@@ -35,6 +35,12 @@ void kmain(void)
 #elif defined(XHG_AUTO_FAULT)
     /* V1.4: ring-3 fault isolation regression (test image only). */
     shell_fault_test();
+#elif defined(XHG_AUTO_DISK)
+    /* V1.5: disk MFS write/readback regression (test image only). */
+    shell_disk_test();
+#elif defined(XHG_AUTO_DISK_VERIFY)
+    /* V1.5: disk MFS persistence verify (test image only). */
+    shell_disk_verify();
 #else
     shell_run_line("help");
 #endif

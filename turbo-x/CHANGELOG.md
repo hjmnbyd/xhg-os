@@ -1,5 +1,31 @@
 # XHG Turbo X 更新记录
 
+## V1.5 — 2026-12-16
+
+### ATA PIO 驱动 + 磁盘 MFS：文件落到磁盘，重启后仍在
+
+V1.4 遗留「镜像内 MFS 文件布局（需 ATA PIO 驱动 + 磁盘文件系统）」。此前 MFS 只存在于内存，重启即丢。本版新增 ATA PIO 驱动和磁盘版 MFS，把文件写到第二块 IDE 磁盘的扇区上，第二次启动挂载同一磁盘即可读回。
+
+- **`kernel/ata.c`（新增）**：LBA28 PIO 驱动，`ata_probe` 用 IDENTIFY DEVICE 探测主/从盘，`ata_read_sectors`/`ata_write_sectors` 轮询 BSY/DRQ 读写扇区，写后发 FLUSH CACHE；无 DMA。
+- **`kernel/dmfs.c`（新增）**：磁盘 MFS 布局——扇区 0 超级块（magic `XHGMFS1`、版本、文件数、下一个空闲数据扇区），扇区 1–2 目录（16 个 64 字节条目），扇区 3 起连续分配数据区。`dmfs_mount` 读到合法 magic 则加载目录，空白盘自动格式化；`dmfs_create/write/read` 落盘并回写目录与超级块。
+- **`kernel/shell.c`**：新增 `shell_disk_test`（`-DXHG_AUTO_DISK`）与 `shell_disk_verify`（`-DXHG_AUTO_DISK_VERIFY`）。前者探测 0x170 从盘、挂载、写 `disk.txt` 并读回比对；后者在第二次启动时挂载同一磁盘、读回 `disk.txt` 验证持久化。
+- **`kernel/main.c` / `build.sh`**：新增 `XHG_AUTO_DISK`、`XHG_AUTO_DISK_VERIFY` 测试镜像 `floppy_disk.img` / `floppy_disk_verify.img`。
+- **`kernel/xhg.h`**：版本升到 V1.5，新增 `XHG_EIO` 与 ata/dmfs 接口声明。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67452928 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM，IDE 启动 + 第二块 IDE 磁盘）：
+  - 写盘轮：`ata_probe` 命中 0x170，`dmfs_mount` 格式化空白盘，写 `disk.txt`（`XHG disk write OK`）并读回，`DISK_READ_OK`；磁盘镜像偏移 0x600（扇区 3）可见写入字节。
+  - 持久化轮：第二次启动挂载同一磁盘，`dmfs_lookup` 找到 `disk.txt` 并读回，`DISK_PERSIST_OK`。
+  - 回归：`XHG_AUTO_USER` 四进程全部 exit=0、u_c 写 u_d 读回 `XHG file write OK`；`XHG_AUTO_FAULT` u_e exit=270、u_a exit=0；`XHG_AUTO_TEST` preempt_switches=7、exit=0；默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 用户态内存隔离进一步加固：用户页表与内核页表完全分离、内核栈不映射进用户地址空间。
+- 内核态 spin 任务在真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 磁盘 MFS 的目录项删除/回收与多文件并发分配（当前顺序分配、不回收）。
+
 ## V1.4 — 2026-12-16
 
 ### ring-3 故障隔离：用户进程异常被杀，内核继续调度

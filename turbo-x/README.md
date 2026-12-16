@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V1.4 — ring-3 故障隔离（用户进程异常被杀，内核继续调度）**
+**版本：V1.5 — ATA PIO 驱动 + 磁盘 MFS（文件落盘，重启后仍在）**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.4 把 ring-3 异常与内核故障分开处理：用户程序越界访问内核内存触发 #PF 时，内核杀死肇事进程（故障退出码 0x100+vector）并切换到下一个 READY 进程，系统继续运行；内核态故障仍受控停机。新增 u_e 故障探针与 `XHG_AUTO_FAULT` 测试镜像。此前 V1.3 补齐内核态 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.5 新增 ATA PIO 驱动和磁盘版 MFS：文件写到第二块 IDE 磁盘的扇区上，第二次启动挂载同一磁盘即可读回，不再只存在于内存。新增 `XHG_AUTO_DISK` / `XHG_AUTO_DISK_VERIFY` 测试镜像。此前 V1.4 把 ring-3 异常与内核故障分开处理（用户越界访问被杀死、内核继续调度），V1.3 补齐 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
 
 ## 设计边界
 
@@ -31,6 +31,8 @@ turbo-x/
 │   ├── proc.c        # 进程表、轮询调度、抢占式切换与等待唤醒
 │   ├── timer.c       # PIT 通道 0 与 IRQ0 滴答
 │   ├── mfs.c         # 内存文件系统
+│   ├── dmfs.c        # V1.5 磁盘 MFS（超级块/目录/数据扇区）
+│   ├── ata.c         # V1.5 ATA PIO 驱动（LBA28）
 │   ├── vfs.c         # 文件描述符与 VFS 包装
 │   ├── elf.c         # ELF64 头校验与 PT_LOAD 段装载
 │   ├── user.c        # ring-3 用户程序加载、用户栈与 iretq 进入
@@ -63,9 +65,20 @@ cd turbo-x
 XHG_AUTO_TEST=1 ./build.sh   # 内核 spin tick 抢占回归，出 floppy_test.img
 XHG_AUTO_USER=1 ./build.sh   # ring-3 用户程序回归，出 floppy_user.img
 XHG_AUTO_FAULT=1 ./build.sh # V1.4 ring-3 故障隔离回归，出 floppy_fault.img
+XHG_AUTO_DISK=1 ./build.sh  # V1.5 磁盘 MFS 写/读回，出 floppy_disk.img
+XHG_AUTO_DISK_VERIFY=1 ./build.sh # V1.5 磁盘持久化校验，出 floppy_disk_verify.img
 ```
 
 `XHG_AUTO_TEST` 启动后自动创建 spin 任务、跨多个 PIT 量子抢占，打印 `preempt_switches` 与退出码后停机；`XHG_AUTO_USER` 自动跑 u_a/u_b/u_c/u_d；`XHG_AUTO_FAULT` 跑 u_e（读内核页触发 #PF，被杀 exit=270）与 u_a（正常 exit=0），验证故障被 containment、系统继续调度。
+
+V1.5 磁盘 MFS 测试需要第二块 IDE 磁盘（如 `dd if=/dev/zero of=disk.img bs=1M count=4`），写盘轮用 `XHG_AUTO_DISK` 挂载并写 `disk.txt`，持久化轮用 `XHG_AUTO_DISK_VERIFY` 挂载同一磁盘读回：
+
+```sh
+qemu-system-x86_64 -accel tcg -machine pc -cpu core2duo -m 128M -net none \
+  -drive file=build/floppy_disk.img,format=raw,if=ide,snapshot=on -boot c \
+  -drive file=disk.img,format=raw,if=ide,index=2 \
+  -display none -serial file:disk.log -no-reboot
+```
 
 QEMU TCG 启动回归（无 KVM，软件模拟）：
 
@@ -109,6 +122,8 @@ qemu-system-x86_64 -cpu core2duo -m 128M -no-reboot -boot order=c \
 
 ## 当前状态
 
+V1.5 实现 ATA PIO 驱动与磁盘 MFS：`ata.c` 用 LBA28 PIO 读写第二块 IDE 磁盘，`dmfs.c` 在扇区 0 超级块、扇区 1–2 目录、扇区 3 起数据区的布局上落盘文件。QEMU TCG 实测写盘轮 `DISK_READ_OK`，第二次启动挂载同一磁盘 `DISK_PERSIST_OK`；原有用户/故障/spin 回归全部通过。
+
 V1.4 实现 ring-3 故障隔离：`xhg_exception_handler` 区分 CPL3 故障，用户程序越界访问内核内存触发 #PF 时以 `0x100+vector` 退出码杀死肇事进程并切换到下一 READY 进程，内核态故障仍停机；`isr.S` 异常公共入口支持按返回帧切换栈。QEMU TCG 实测 u_e 读 `0x4000000` 触发 vector=14 error=5、exit=270，伴生 u_a 正常 exit=0，三轮稳定，系统无三重故障。
 
 V1.3 完成内核态 spin 任务真实 tick 抢占回归：`shell_auto_test` 用 `test_spin_worker` 按 `xhg_ticks` 忙等跨多个量子，`task_preempt` 计数 `preempt_switches`，QEMU TCG 实测 `preempt_switches=7`、exit code=0、零异常；同时把用户程序链接改为单 PT_LOAD（`user/user.ld`），消除默认 ld 额外生成的 0x6ffffffff000 ELF 头只读段。回归中修复了内核任务合成帧顺序错误（`rip, rflags, cs, ss` → `rip, cs, rflags, rsp, ss`）导致的 #GP 0x200。
@@ -119,4 +134,4 @@ V1.1 实现 ring-3 多任务与抢占式调度：每个用户进程独立 PML4�
 
 V1.0 落地 ELF64 段装载与 ring-3 用户态：`elf_load_user` 解析 PT_LOAD 并映射到用户地址空间，int 0x80 门（DPL=3）把用户调用送入 `xhg_syscall_entry`。
 
-尚未落地：镜像内 MFS 文件布局（需 ATA PIO 驱动 + 磁盘文件系统）、用户态内存隔离的进一步加固（当前内核映射在用户 PML4 中为 supervisor-only，ring-3 访问已会 #PF；后续可做用户页表与内核页表完全分离、内核栈不映射进用户地址空间）、真实硬件/多 CPU 下的内核态抢占回归。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。
+尚未落地：用户态内存隔离的进一步加固（当前内核映射在用户 PML4 中为 supervisor-only，ring-3 访问已会 #PF；后续可做用户页表与内核页表完全分离、内核栈不映射进用户地址空间）、真实硬件/多 CPU 下的内核态抢占回归、磁盘 MFS 的目录项删除/回收与多文件并发分配。链接脚本沿用基线 VMA `0x4000000`、LMA `0x9000` 和 5 MiB BSS 红线。

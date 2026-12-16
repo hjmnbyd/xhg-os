@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 4
-#define XHG_VERSION_STRING "XHG Turbo X V1.4"
+#define XHG_VERSION_MINOR 5
+#define XHG_VERSION_STRING "XHG Turbo X V1.5"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -25,7 +25,8 @@ typedef enum {
     XHG_EPERM  = -4,
     XHG_ERANGE = -5,
     XHG_ENOMEM = -6,
-    XHG_ENOENT = -7
+    XHG_ENOENT = -7,
+    XHG_EIO    = -8
 } xhg_err_t;
 
 /* Native XHG64 call numbers. These are not Linux call numbers. */
@@ -161,6 +162,24 @@ i32  vfs_read(i32 fd, void *buf, u64 len);
 i32  vfs_write(i32 fd, const void *buf, u64 len);
 i32  vfs_close(i32 fd);
 void vfs_list(void);
+
+/* ata.c — V1.5 ATA PIO driver (LBA28, master on a given base). */
+i32  ata_probe(u16 base);
+i32  ata_read_sectors(u32 lba, u32 count, void *buf);
+i32  ata_write_sectors(u32 lba, u32 count, const void *buf);
+
+/* dmfs.c — V1.5 disk-backed MFS (superblock + directory + data sectors). */
+i32  dmfs_mount(void);
+i32  dmfs_format(void);
+i32  dmfs_create(const char *name);
+i32  dmfs_write(i32 idx, const void *buf, u64 len);
+i32  dmfs_read(i32 idx, void *buf, u64 len);
+i32  dmfs_lookup(const char *name);
+void dmfs_list(void);
+
+/* shell.c — V1.5 disk MFS auto-test harnesses (only compiled with flags). */
+void shell_disk_test(void);
+void shell_disk_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);

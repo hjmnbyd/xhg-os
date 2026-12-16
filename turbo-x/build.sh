@@ -20,6 +20,12 @@ elif [ "${XHG_AUTO_USER:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_FAULT:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_FAULT"
     IMG_NAME="floppy_fault.img"
+elif [ "${XHG_AUTO_DISK:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_DISK"
+    IMG_NAME="floppy_disk.img"
+elif [ "${XHG_AUTO_DISK_VERIFY:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_DISK_VERIFY"
+    IMG_NAME="floppy_disk_verify.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 

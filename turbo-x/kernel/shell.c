@@ -139,6 +139,105 @@ void shell_fault_test(void)
 }
 #endif
 
+/* V1.5: disk-backed MFS regression. Probes the secondary master (0x170),
+ * mounts the disk MFS (formats a blank disk), writes disk.txt, reads it back
+ * and compares. Only compiled into the XHG_AUTO_DISK test image. */
+#ifdef XHG_AUTO_DISK
+static const char disk_payload[] = "XHG disk write OK";
+
+void shell_disk_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[disk-test] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[disk-test] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[disk-test] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    i32 idx = dmfs_create("disk.txt");
+    if (idx < 0) {
+        console_puts("[disk-test] create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    i32 w = dmfs_write(idx, disk_payload, xhg_strlen(disk_payload));
+    if (w < 0) {
+        console_puts("[disk-test] write failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    char buf[64];
+    for (int i = 0; i < 64; i++) buf[i] = 0;
+    i32 r = dmfs_read(idx, buf, sizeof(buf) - 1);
+    if (r < 0) {
+        console_puts("[disk-test] read failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (xhg_strcmp(buf, disk_payload) == 0) {
+        console_puts("[disk-test] DISK_READ_OK: ");
+        console_puts(buf);
+        console_puts("\n");
+    } else {
+        console_puts("[disk-test] DISK_READ_FAIL: ");
+        console_puts(buf);
+        console_puts("\n");
+    }
+    for (;;) asm volatile("hlt");
+}
+#endif
+
+/* V1.5: persistence verify. Mounts the already-written disk and reads disk.txt
+ * back; used after a second QEMU boot against the same disk image. Only
+ * compiled into the XHG_AUTO_DISK_VERIFY test image. */
+#ifdef XHG_AUTO_DISK_VERIFY
+void shell_disk_verify(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[disk-verify] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[disk-verify] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    i32 idx = dmfs_lookup("disk.txt");
+    if (idx < 0) {
+        console_puts("[disk-verify] disk.txt not found\n");
+        for (;;) asm volatile("hlt");
+    }
+    char buf[64];
+    for (int i = 0; i < 64; i++) buf[i] = 0;
+    i32 r = dmfs_read(idx, buf, sizeof(buf) - 1);
+    if (r < 0) {
+        console_puts("[disk-verify] read failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (xhg_strcmp(buf, "XHG disk write OK") == 0) {
+        console_puts("[disk-verify] DISK_PERSIST_OK: ");
+        console_puts(buf);
+        console_puts("\n");
+    } else {
+        console_puts("[disk-verify] DISK_PERSIST_FAIL: ");
+        console_puts(buf);
+        console_puts("\n");
+    }
+    for (;;) asm volatile("hlt");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)
