@@ -309,11 +309,12 @@ halt:
         volatile u64 *plp = (volatile u64 *)(u64)fx_t_lit;
         /* v1.89.79 [fbuf] 验尸前拍 'P'：与 [pfb] 串口拍同点，内存留档 */
         fbuf_put(0x50, fx_t_lit, 16);
-        probe_puts("[pfb] ");
+        probe_putc('['); probe_putc('p'); probe_putc('f'); probe_putc('b');
+        probe_putc(']'); probe_putc(' ');   /* v1.89.82 脉冲 "[pfb] "，废字符串读 */
         for (int i = 0; i < 16; i++) {
             unsigned v = pbp[i];
-            probe_putc("0123456789ABCDEF"[v >> 4]);
-            probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_nib(v >> 4);  /* v1.89.82 现算直写，废查表读 */
+            probe_nib(v & 0xF);
             probe_putc('.');
         }
         probe_putc('|');

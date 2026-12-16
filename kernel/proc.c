@@ -182,21 +182,17 @@ static void probe_putint(int v) {
 volatile u8 g_in_autopsy = 0;
 
 void probe_xdump(u64 rip, u64 cr2) {
-    static char xbuf[17];
-    probe_puts("X rip=");
-    for (int i = 0; i < 16; i++) {
-        unsigned v = (unsigned)((rip >> ((15 - i) * 4)) & 0xF);
-        xbuf[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
-    }
-    xbuf[16] = 0;
-    probe_puts(xbuf);
-    probe_puts(" cr2=");
-    for (int i = 0; i < 16; i++) {
-        unsigned v = (unsigned)((cr2 >> ((15 - i) * 4)) & 0xF);
-        xbuf[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
-    }
-    xbuf[16] = 0;
-    probe_puts(xbuf);
+    /* v1.89.82 单字符脉冲：标签逐字符立即数直写（随指令流，无内存读
+     * 可被 TCG 伪象改写），hex 半字节 probe_nib 现算直写——废 xbuf
+     * 静态缓冲写读与 "X rip="/" cr2=" 字符串读，X 拍路径零 rodata 读。 */
+    probe_putc('X'); probe_putc(' '); probe_putc('r'); probe_putc('i');
+    probe_putc('p'); probe_putc('=');
+    for (int i = 0; i < 16; i++)
+        probe_nib((unsigned)((rip >> ((15 - i) * 4)) & 0xF));
+    probe_putc(' '); probe_putc('c'); probe_putc('r'); probe_putc('2');
+    probe_putc('=');
+    for (int i = 0; i < 16; i++)
+        probe_nib((unsigned)((cr2 >> ((15 - i) * 4)) & 0xF));
     probe_putc('\n');
 }
 
@@ -205,6 +201,55 @@ void probe_xdump(u64 rip, u64 cr2) {
  * 地址由链接器统一填定，rodata 再移位也不会错位。sched.c [txt1] 经
  * kernel.h extern 同址直读（AP 视角对表）。 */
 const char fx_t_lit[] = "[fx] t=";
+
+/* v1.89.82 单字符脉冲发射器：终章判别定谳读伪象收敛在 probe_puts
+ * 读→打印路径（TCG 翻译层），本版把验尸全链标签改逐字符 probe_putc
+ * 立即数（随指令流，无内存读可被改写），hex 半字节 probe_nib 现算
+ * 直写（废 "0123456789ABCDEF" 查表读与 xb/ob 静态缓冲写读）——风暴
+ * 路径零 rodata 读、零栈写；标签文本逐字节不变，串口对表格式兼容。
+ * [pre]/[pst] 夹读的洪流复现线 probe_puts(fx_t_lit) 同改脉冲，改后
+ * 该位变「脉冲 vs 字节读」A/B 对照（洪流机理已定谳归档）。 */
+void probe_nib(unsigned v) {    /* 非 static：vm.c [pfb] 共用（kernel.h 声明） */
+    probe_putc((u64)(unsigned char)(v < 10 ? '0' + (int)v : 'A' + (int)v - 10));
+}
+static void tag_fx_t(void) {            /* "[fx] t=" */
+    probe_putc('['); probe_putc('f'); probe_putc('x'); probe_putc(']');
+    probe_putc(' '); probe_putc('t'); probe_putc('=');
+}
+static void tag_fx_txt(char sfx) {      /* "[fx] txt" + sfx(可 0) + "=" */
+    probe_putc('['); probe_putc('f'); probe_putc('x'); probe_putc(']');
+    probe_putc(' '); probe_putc('t'); probe_putc('x'); probe_putc('t');
+    if (sfx) probe_putc((u64)(unsigned char)sfx);
+    probe_putc('=');
+}
+static void tag_litb(void) {            /* "[litb] " */
+    probe_putc('['); probe_putc('l'); probe_putc('i'); probe_putc('t');
+    probe_putc('b'); probe_putc(']'); probe_putc(' ');
+}
+static void tag_lit(void) {             /* "[fx] lit=" */
+    probe_putc('['); probe_putc('f'); probe_putc('x'); probe_putc(']');
+    probe_putc(' '); probe_putc('l'); probe_putc('i'); probe_putc('t'); probe_putc('=');
+}
+static void tag_sl2(void) {             /* "/2=" */
+    probe_putc('/'); probe_putc('2'); probe_putc('=');
+}
+static void tag_dmp(char sfx) {         /* "[dmp" + sfx(可 0) + "] " */
+    probe_putc('['); probe_putc('d'); probe_putc('m'); probe_putc('p');
+    if (sfx) probe_putc((u64)(unsigned char)sfx);
+    probe_putc(']'); probe_putc(' ');
+}
+static void tag_m(int i) {              /* "[m" + digit + "] " */
+    probe_putc('['); probe_putc('m'); probe_putc((u64)(unsigned char)('0' + i));
+    probe_putc(']'); probe_putc(' ');
+}
+static void tag_pre(void) {             /* "[pre] " */
+    probe_putc('['); probe_putc('p'); probe_putc('r'); probe_putc('e');
+    probe_putc(']'); probe_putc(' ');
+}
+static void tag_pst(void) {             /* " [pst] " */
+    probe_putc(' '); probe_putc('['); probe_putc('p'); probe_putc('s');
+    probe_putc('t'); probe_putc(']'); probe_putc(' ');
+}
 
 /* v1.89.76 ②BSP 触发 AP 同步拍：BSP 验尸窗口内置旗，AP 调度循环见旗
  * 即连读同址打首/末值——把 AP 拍点从固定 4 tick 拉到窗口边（75 系终判：
@@ -233,7 +278,7 @@ void proc_autopsy(void) {
         volatile u64 *tp3 = (volatile u64 *)0x4005000UL; /* v1.89.73：probe_puts 代码页 */
         u64 sa[4], sb[4], sc[4];
         for (int k = 0; k < 512; k++) { sa[0]+=tp0[k]; sa[1]+=tp1[k]; sa[2]+=tp2[k]; sa[3]+=tp3[k]; }
-        probe_puts("[fx] txt=");
+        tag_fx_txt(0);  /* v1.89.82 脉冲 "[fx] txt=" */
         probe_putint((int)(sa[0] >> 32)); probe_putc('/'); probe_putint((int)sa[0]);
         probe_putc('|');
         probe_putint((int)(sa[1] >> 32)); probe_putc('/'); probe_putint((int)sa[1]);
@@ -243,7 +288,7 @@ void proc_autopsy(void) {
         probe_putint((int)(sa[3] >> 32)); probe_putc('/'); probe_putint((int)sa[3]);
         probe_putc('\n');
         for (int k = 0; k < 512; k++) { sb[0]+=tp0[k]; sb[1]+=tp1[k]; sb[2]+=tp2[k]; sb[3]+=tp3[k]; }
-        probe_puts("[fx] txt2=");
+        tag_fx_txt('2');    /* v1.89.82 脉冲 "[fx] txt2=" */
         probe_putint((int)(sb[0] >> 32)); probe_putc('/'); probe_putint((int)sb[0]);
         probe_putc('|');
         probe_putint((int)(sb[1] >> 32)); probe_putc('/'); probe_putint((int)sb[1]);
@@ -260,11 +305,11 @@ void proc_autopsy(void) {
     {
         volatile const unsigned char *lbp = (volatile const unsigned char *)(u64)fx_t_lit;
         fbuf_put(0x4C, fx_t_lit, 16);   /* v1.89.79 [fbuf] 验尸中拍 'L'：与 [litb] 同点内存留档 */
-        probe_puts("[litb] ");
+        tag_litb();     /* v1.89.82 脉冲 "[litb] " */
         for (int i = 0; i < 16; i++) {
             unsigned v = lbp[i];
-            probe_putc("0123456789ABCDEF"[v >> 4]);
-            probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_nib(v >> 4);  /* v1.89.82 现算直写，废查表读 */
+            probe_nib(v & 0xF);
             probe_putc('.');    /* v1.89.78 防混：伪象窗内 "5B.5B." 可与洪流原始 0x5B 字节流区分 */
         }
         probe_putc('\n');
@@ -275,29 +320,16 @@ void proc_autopsy(void) {
         volatile u64 *lp = (volatile u64 *)(u64)fx_t_lit;
         u64 l0 = lp[0], l1 = lp[1];
         u64 m0 = lp[0], m1 = lp[1];
-        static char xb[17];
-        probe_puts("[fx] lit=");
-        for (int i = 0; i < 16; i++) {
-            unsigned v = (unsigned)((l0 >> ((15 - i) * 4)) & 0xF);
-            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
-        }
-        xb[16] = 0; probe_puts(xb);
-        for (int i = 0; i < 16; i++) {
-            unsigned v = (unsigned)((l1 >> ((15 - i) * 4)) & 0xF);
-            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
-        }
-        xb[16] = 0; probe_puts(xb);
-        probe_puts("/2=");
-        for (int i = 0; i < 16; i++) {
-            unsigned v = (unsigned)((m0 >> ((15 - i) * 4)) & 0xF);
-            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
-        }
-        xb[16] = 0; probe_puts(xb);
-        for (int i = 0; i < 16; i++) {
-            unsigned v = (unsigned)((m1 >> ((15 - i) * 4)) & 0xF);
-            xb[i] = v < 10 ? '0' + (char)v : 'A' + (char)(v - 10);
-        }
-        xb[16] = 0; probe_puts(xb);
+        tag_lit();      /* v1.89.82 脉冲 "[fx] lit="，废 xb 静态缓冲写读 */
+        for (int i = 0; i < 16; i++)
+            probe_nib((unsigned)((l0 >> ((15 - i) * 4)) & 0xF));
+        for (int i = 0; i < 16; i++)
+            probe_nib((unsigned)((l1 >> ((15 - i) * 4)) & 0xF));
+        tag_sl2();      /* v1.89.82 脉冲 "/2=" */
+        for (int i = 0; i < 16; i++)
+            probe_nib((unsigned)((m0 >> ((15 - i) * 4)) & 0xF));
+        for (int i = 0; i < 16; i++)
+            probe_nib((unsigned)((m1 >> ((15 - i) * 4)) & 0xF));
         probe_putc('\n');
     }
     /* v1.89.76 ①窗口内 dump：fx_t_lit 起始 32 字节原始 hex——求和只能看
@@ -305,11 +337,11 @@ void proc_autopsy(void) {
      * （75 系终判：脏值=确定性数据，跨开机逐位复现）。 */
     {
         volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
-        probe_puts("[dmp] ");
+        tag_dmp(0);     /* v1.89.82 脉冲 "[dmp] " */
         for (int i = 0; i < 32; i++) {
             unsigned v = bp[i];
-            probe_putc("0123456789ABCDEF"[v >> 4]);
-            probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_nib(v >> 4);  /* v1.89.82 现算直写，废查表读 */
+            probe_nib(v & 0xF);
         }
         probe_putc('\n');
     }
@@ -319,26 +351,16 @@ void proc_autopsy(void) {
     {
         volatile const u64 *mp = (volatile const u64 *)(u64)fx_t_lit;
         static const unsigned long offs[5] = {0, 0x40, 0x80, 0x200, 0x800};
-        static char ob[17];
         for (int i = 0; i < 5; i++) {
             u64 v = *(volatile const u64 *)((const char *)mp + offs[i]);
             u64 v2 = *(volatile const u64 *)((const char *)mp + offs[i]);
-            char pfx[5] = { '[', 'm', (char)('0' + i), ']', 0 };
-            for (int j = 0; j < 16; j++) {
-                unsigned h = (unsigned)((v >> ((15 - j) * 4)) & 0xF);
-                ob[j] = h < 10 ? '0' + (char)h : 'A' + (char)(h - 10);
-            }
-            ob[16] = 0;
-            probe_puts(pfx);
-            probe_puts(ob);
+            tag_m(i);       /* v1.89.82 脉冲 "[m"+digit+"] "，废 pfx 栈缓冲 */
+            for (int j = 0; j < 16; j++)
+                probe_nib((unsigned)((v >> ((15 - j) * 4)) & 0xF));
             probe_putc('/');    /* v1.89.78 防混：v/v2 间与字节间加分隔 */
             probe_putc('.');
-            for (int j = 0; j < 16; j++) {
-                unsigned h = (unsigned)((v2 >> ((15 - j) * 4)) & 0xF);
-                ob[j] = h < 10 ? '0' + (char)h : 'A' + (char)(h - 10);
-            }
-            ob[16] = 0;
-            probe_puts(ob);
+            for (int j = 0; j < 16; j++)
+                probe_nib((unsigned)((v2 >> ((15 - j) * 4)) & 0xF));
             probe_putc('\n');
         }
     }
@@ -355,24 +377,24 @@ void proc_autopsy(void) {
      * +洪流脏+pst 净=洪流执行中单发瞬态；pst 脏=窗口延到打印后。 */
     {
         volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
-        probe_puts("[pre] ");
+        tag_pre();      /* v1.89.82 脉冲 "[pre] " */
         for (int i = 0; i < 16; i++) {
             unsigned v = bp[i];
-            probe_putc("0123456789ABCDEF"[v >> 4]);
-            probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_nib(v >> 4);  /* v1.89.82 现算直写，废查表读 */
+            probe_nib(v & 0xF);
             probe_putc('.');    /* v1.89.78 防混格式，同 [litb] */
         }
         probe_putc('\n');
     }
-    probe_puts(fx_t_lit);   /* v1.89.75：改共用符号（治本槽位） */
+    tag_fx_t();     /* v1.89.82 脉冲 "[fx] t="（原 probe_puts(fx_t_lit) 洪流复现线改脉冲，[pre]/[pst] 夹读变 A/B 对照） */
     probe_putint((int)sys_ticks);
     {
         volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
-        probe_puts(" [pst] ");
+        tag_pst();      /* v1.89.82 脉冲 " [pst] " */
         for (int i = 0; i < 16; i++) {
             unsigned v = bp[i];
-            probe_putc("0123456789ABCDEF"[v >> 4]);
-            probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_nib(v >> 4);  /* v1.89.82 现算直写，废查表读 */
+            probe_nib(v & 0xF);
             probe_putc('.');    /* v1.89.78 防混格式，同 [litb] */
         }
     }
@@ -386,7 +408,7 @@ void proc_autopsy(void) {
         volatile u64 *tp3 = (volatile u64 *)0x4005000UL;
         u64 sc[4] = {0,0,0,0};
         for (int k = 0; k < 512; k++) { sc[0]+=tp0[k]; sc[1]+=tp1[k]; sc[2]+=tp2[k]; sc[3]+=tp3[k]; }
-        probe_puts("[fx] txt3=");
+        tag_fx_txt('3');    /* v1.89.82 脉冲 "[fx] txt3=" */
         probe_putint((int)(sc[0] >> 32)); probe_putc('/'); probe_putint((int)sc[0]);
         probe_putc('|');
         probe_putint((int)(sc[1] >> 32)); probe_putc('/'); probe_putint((int)sc[1]);
@@ -401,11 +423,11 @@ void proc_autopsy(void) {
      * 两者同=窗口持续或 dmp 本就净。 */
     {
         volatile const unsigned char *bp = (volatile const unsigned char *)(u64)fx_t_lit;
-        probe_puts("[dmp2] ");
+        tag_dmp('2');   /* v1.89.82 脉冲 "[dmp2] " */
         for (int i = 0; i < 32; i++) {
             unsigned v = bp[i];
-            probe_putc("0123456789ABCDEF"[v >> 4]);
-            probe_putc("0123456789ABCDEF"[v & 0xF]);
+            probe_nib(v >> 4);  /* v1.89.82 现算直写，废查表读 */
+            probe_nib(v & 0xF);
         }
         probe_putc('\n');
     }

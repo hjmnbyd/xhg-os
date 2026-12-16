@@ -333,6 +333,7 @@ void gdt_sentinel_boot(void);          /* v1.89.61：风暴哨兵基线落印（
 void storm_sentinel(void);             /* v1.89.61：#DF 送达路径内哨兵（s/I/J/K/L） */
 void probe_putc(u64 c);                /* v1.89.61：直写 0x3f8 单字符（isr.asm） */
 void probe_puts(const char *s);        /* v1.89.62：直写 0x3f8 字符串（isr.asm，不碰栈） */
+void probe_nib(unsigned v);            /* v1.89.82：半字节现算直写脉冲（proc.c，vm.c [pfb] 共用） */
 extern const char fx_t_lit[];          /* v1.89.75："[fx] t=" 共用字面量（proc.c 定义，sched.c 直读同址） */
 void fbuf_put(u32 tag, const void *src, u32 n);  /* v1.89.79：[fbuf] 非串口内存取证（vm.c，pmemsave 回收） */
 extern volatile unsigned int ap_shot_req;  /* v1.89.76：BSP 验尸窗口置旗，AP 见旗即同步拍（sched.c [aps]） */
