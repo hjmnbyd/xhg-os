@@ -179,6 +179,20 @@ static void vm_reload_cr3(void) {
 
 /* 页错误恢复：打印一句就跳回 shell 主循环（不返回） */
 static void pf_recover(void) {
+    /* v1.89.89 劫持案定谳修复：pf_recover 原假设「闯祸者=shell 自己的
+     * 前台程序（主进程档案）」，换栈调 task_shell 等于把任意闯祸任务
+     * 改行当 shell——r18995a [dr] 实锤 pid=45（glxtest vfork 子）经此
+     * 入 desktop_run，ret=0x401b7d6 与开机路径同位；这就是五号班
+     * 「glxtest 被劫持替 shell 跑桌面」的入口（[xs] 排除的 user.asm
+     * 两条退出路径之外的第三处，C 侧）。修复：非主进程任务闯祸改走
+     * 标准退场（变僵尸+叫醒等待链，42 的 vfork 循环见 P_ZOMBIE 放行），
+     * 调度器切回 shell，主进程全程无恙。 */
+    if (proc_cur() && !proc_cur_is_main()) {
+        serial_puts("[pfr] pid=");
+        serial_putint(proc_cur_pid());
+        serial_puts(" killed, not hijacked\n");
+        proc_sig_exit();             /* noreturn：非主进程走僵尸退场 */
+    }
     g_exc_nest = 0;              /* v1.89.45：所有回收路径汇点，嵌套账清零防残留误报 */
     console_set_color(0x0C);
     printf("[vm] shell survived, back to prompt.\n");

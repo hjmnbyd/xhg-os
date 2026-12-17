@@ -925,6 +925,12 @@ static u64 do_sched_tick(int core, u64 rsp) {
                 serial_puthex64(UF[16]);
                 serial_puts(" cs=");
                 serial_putint((int)UF[17]);
+                /* v1.89.87：core/blocked 字段——查 42 醒后整窗不被调度
+                 * 的原因（核亲和 tasks[0].core≠0？blocked 未清？） */
+                serial_puts(" core=");
+                serial_putint(tasks[ui].core);
+                serial_puts(" b=");
+                serial_putint(blocked[ui] ? 1 : 0);
                 serial_puts("\n");
             }
         }
@@ -1001,7 +1007,7 @@ static u64 do_sched_tick(int core, u64 rsp) {
      * （04:23 班 [urip] 定谳 glxtest 用户态首拍从未出现）。任务首次
      * 被调度上台时打现场一拍并销账——rip 应为用户入口（如 glxtest
      * 0x1002390）；整窗无 [fst]=exec 后从未上台，sysret/CR3 路径查。 */
-    if (tasks[cur].proc && tasks[cur].proc->exec_fresh) {
+    if (tasks[cur].proc && ((struct proc *)tasks[cur].proc)->exec_fresh) {
         u64 *FF = (u64 *)tasks[cur].rsp;
         struct proc *FP = (struct proc *)tasks[cur].proc;
         ptag("[fst] pid=", FP->pid);

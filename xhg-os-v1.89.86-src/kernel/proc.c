@@ -82,6 +82,7 @@ static u64 cur_cr3 = 0;          /* 当前装着的页表，0 = 还没记 */
 
 void *proc_cur(void) { return curp; }
 int proc_cur_is_main(void) { return curp && curp->is_main; }
+int proc_cur_pid(void) { return curp ? (int)curp->pid : -1; }   /* v1.89.88：探针用当前 pid */
 
 /* ---- v1.89.53 [csp]：curp 界内校验哨兵 ----
  * r1307 判读交班：r4 崩轮 #PF @ proc_signal_boundary+0x26，CR2=
@@ -211,6 +212,25 @@ const char fx_t_lit[] = "[fx] t=";
  * 该位变「脉冲 vs 字节读」A/B 对照（洪流机理已定谳归档）。 */
 void probe_nib(unsigned v) {    /* 非 static：vm.c [pfb] 共用（kernel.h 声明） */
     probe_putc((u64)(unsigned char)(v < 10 ? '0' + (int)v : 'A' + (int)v - 10));
+}
+
+/* v1.89.87 [xs]：user.asm 退出路径劫持现行抓拍（06:23 班收窄 .exit_path/
+ * exit_to_shell 两处无 is_main 守卫，glxtest pid=45 被劫持替 shell 跑桌面）。
+ * which=1 → .exit_path，which=2 → exit_to_shell；打 curp 身份对账：
+ * 若 pid=45 走到这两处，即劫持入口现行实锤。 */
+void probe_xs_hit(int which) {
+    struct proc *p = curp;
+    serial_puts("[xs] w=");
+    serial_putint(which);
+    if (p) {
+        serial_puts(" pid=");
+        serial_putint(p->pid);
+        serial_puts(" main=");
+        serial_putint(p->is_main);
+    } else {
+        serial_puts(" curp=0");
+    }
+    serial_puts("\n");
 }
 static void tag_fx_t(void) {            /* "[fx] t=" */
     probe_putc('['); probe_putc('f'); probe_putc('x'); probe_putc(']');
@@ -1364,6 +1384,9 @@ long proc_do_exec(u64 path, u64 *frame) {
      * exit 127 = execve 失败，但失败在哪一步没痕迹。路径在此处
      * （清区前）仍可读，先落串口再查表。 */
     serial_puts("[exec] path=\""); serial_puts(pathbuf); serial_puts("\"\n");
+    /* v1.89.87 [curA]：exec 入口 curp 对账拍——pid≠cur 即跨核踩踏/身份漂移 */
+    serial_puts("[curA] pid="); serial_putint(p->pid);
+    serial_puts(" cur="); serial_putint(curp ? curp->pid : 0); serial_puts("\n");
     /* 路径表：MiniOS 没有目录树，先认这几张熟面孔
        （v1.29：/bin/envdump = 环境变量演示，execve 子进程用） */
     static const char *names[] = { "/bin/hello", "/bin/hello2", "/bin/envdump", 0 };
@@ -1470,6 +1493,16 @@ long proc_do_exec(u64 path, u64 *frame) {
     }
     serial_puts("[ex] r=0\n");
     p->exec_fresh = 1;   /* v1.89.86：待首调度拍（sched.c [fst]） */
+    /* v1.89.87 [fstX]：exec 成功返回前补拍——[fst] 挂调度切换点，
+     * exec 后任务原地继续执行不经切换，故 [fst] 永不触发（06:23 班
+     * 盲区定谳）。此处打 pid 与 curp 对账 + 首拍 rip（entry）。 */
+    {
+        /* frame[13]：syscall 桩 rcx = sysret 落点 = 新程序入口 rip */
+        serial_puts("[fstX] pid="); serial_putint(p->pid);
+        serial_puts(" cur="); serial_putint(curp ? curp->pid : 0);
+        serial_puts(" entry="); serial_puthex64(frame[13]);
+        serial_puts("\n");
+    }
     return 0;                                        /* 桩走正常返回路径 → 新程序 */
 }
 

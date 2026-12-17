@@ -23,6 +23,7 @@ extern int80_handler
 extern linux_syscall
 extern user_resume
 extern proc_sig_exit
+extern probe_xs_hit             ; v1.89.87 [xs]：退出路径劫持抓拍（proc.c）
 extern sysc_krsp
 extern sysc_ursp
 extern cur_ursp_slot
@@ -294,6 +295,10 @@ syscall_stub:
     ; 坑：int 0x80 的 exit 靠 iretq 恢复 rflags（帧里 0x202 开中断）；
     ; syscall 的 exit 没走 sysret，FMASK 清掉的 IF 得自己补回来，
     ; 不然 shell 回来后时钟/键盘中断全哑。
+    ; v1.89.87 [xs]：抓现行——谁走到这（pid/main 即 curp 身份）。
+    ; w=1=.exit_path；此路任务即将终结，寄存器无需保护。
+    mov rdi, 1
+    call probe_xs_hit
     mov rsp, [rel saved_rsp]
     push 0x202
     popf
@@ -345,6 +350,9 @@ kill_trampoline:
 ; 换回 shell 的栈、补回 IF、跳 user_resume 打印退出码）。
 ; ============================================================
 exit_to_shell:
+    ; v1.89.87 [xs]：抓现行——w=2=exit_to_shell；同上无需保寄存器。
+    mov rdi, 2
+    call probe_xs_hit
     mov rsp, [rel saved_rsp]
     push 0x202
     popf

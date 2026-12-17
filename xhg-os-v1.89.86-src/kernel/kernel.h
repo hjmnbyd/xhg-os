@@ -334,6 +334,7 @@ void storm_sentinel(void);             /* v1.89.61：#DF 送达路径内哨兵�
 void probe_putc(u64 c);                /* v1.89.61：直写 0x3f8 单字符（isr.asm） */
 void probe_puts(const char *s);        /* v1.89.62：直写 0x3f8 字符串（isr.asm，不碰栈） */
 void probe_nib(unsigned v);            /* v1.89.82：半字节现算直写脉冲（proc.c，vm.c [pfb] 共用） */
+void probe_xs_hit(int which);          /* v1.89.87：user.asm 退出路径劫持抓拍（proc.c，user.asm 调） */
 extern const char fx_t_lit[];          /* v1.89.75："[fx] t=" 共用字面量（proc.c 定义，sched.c 直读同址） */
 void fbuf_put(u32 tag, const void *src, u32 n);  /* v1.89.79：[fbuf] 非串口内存取证（vm.c，pmemsave 回收） */
 extern volatile unsigned int ap_shot_req;  /* v1.89.76：BSP 验尸窗口置旗，AP 见旗即同步拍（sched.c [aps]） */
@@ -468,6 +469,7 @@ extern char proc_pending_exe[64];      /* v1.83：ffx 预写、proc_create_main 
 int  user_current_uid(void);           /* v1.54：shell 当前身份给兼容层（<0 兜底 1000） */
 void *proc_cur(void);                  /* 当前进程，没有返回 0 */
 int  proc_cur_is_main(void);
+int  proc_cur_pid(void);               /* v1.89.88：探针用当前 pid（无 curp 返 -1） */
 void proc_switch_context(void *prev, void *next);  /* 调度器换人时切 CR3/FS/内核栈 */
 long proc_do_clone(u64 flags, u64 newsp, u64 ptidp, u64 ctidp, u64 tls, u64 *frame);
 void proc_thread_exit(int code);       /* v1.67：线程退场（noreturn） */
