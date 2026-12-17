@@ -926,6 +926,13 @@ long proc_do_clone(u64 flags, u64 newsp, u64 ptidp, u64 ctidp, u64 tls, u64 *fra
     proc_kn_paint(p);            /* v1.89.54 [kn]：栈底刷印（clone 路径） */
     p->fs_base = (flags & CLONE_SETTLS) ? tls : cp->fs_base;
     p->child_tidptr = (flags & CLONE_CHILD_CLEARTID) ? ctidp : 0;
+    /* v1.89.91 [ctid] 探针：tid 清零闹钟登记——对账 join 等待者
+     * （[fw] u=addr）欠哪条线程的退场，r18999a 44 悬案专用 */
+    if (p->child_tidptr) {
+        serial_puts("[ctid] pid="); serial_putint(p->pid);
+        serial_puts(" ctid="); serial_puthex64(p->child_tidptr);
+        serial_puts("\n");
+    }
     p->exit_code = 0; p->killed_sig = 0; p->pending_sig = 0;
     /* 信号 handler 表照抄（CLONE_SIGHAND 语义：全家共享，这里
      * 各存一份副本，改 handler 不互见——测试程序不中途改，可接受） */
@@ -1019,6 +1026,9 @@ void proc_thread_exit(int code) {
         proc_robust_release(p);              /* v1.75：先清算锁着没放的 futex */
         if (p->child_tidptr) {
             *(u32 *)p->child_tidptr = 0;                   /* join 的闹钟 */
+            serial_puts("[ctix] pid="); serial_putint(p->pid);
+            serial_puts(" ctid="); serial_puthex64(p->child_tidptr);
+            serial_puts("\n");
             /* v1.69：join 的人真阻塞在 futex 上了，得点名叫醒 */
             futex_wake_addr(p->child_tidptr, 1);
         }
@@ -1559,6 +1569,19 @@ void proc_sig_exit(void) {
         /* v1.89.2：信号了断（非主进程）留串口痕 */
         serial_puts("[ex] s="); serial_putint(p->pid);
         serial_puts(" sig="); serial_putint(sig); serial_puts("\n");
+        /* v1.89.90：退场清算对齐 proc_thread_exit——信号死的线程
+         * 也要清算 robust 锁、清 child_tidptr 并叫醒 join 的人。
+         * 缺口机制（r18998a 判读）：glxtest 走 pf_recover 守卫
+         * proc_sig_exit 退场后，join 它的线程（44）永远等不到
+         * tid 清零——futex 永无 wake。 */
+        proc_robust_release(p);      /* 清算锁着没放的 futex */
+        if (p->child_tidptr) {
+            *(u32 *)p->child_tidptr = 0;               /* join 的闹钟 */
+            serial_puts("[ctix] pid="); serial_putint(p->pid);
+            serial_puts(" ctid="); serial_puthex64(p->child_tidptr);
+            serial_puts("\n");
+            futex_wake_addr(p->child_tidptr, 1);       /* 叫醒 join 的人 */
+        }
         proc_exec_split_dead(p);     /* v1.89.7：exec-split 子退场还 arena 名额 */
         p->state = P_ZOMBIE; p->exit_code = sig; p->killed_sig = sig;
         sched_mark_dead();
