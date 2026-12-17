@@ -504,6 +504,11 @@ static u64 do_mmap(u64 addr, u64 len) {
     serial_puts("[mm] m="); serial_puthex64(ret);
     serial_puts(" len="); serial_puthex64(len); serial_puts("\n");
     for (u64 k = 0; k < len; k++) ((u8 *)ret)[k] = 0;
+    /* v1.89.93 [wpf] 44 悬案写者陷阱：glibc 这个 2MB-4KB 大块（三轮
+     * 火狐档各出现一次）里偏移 0x21000 页被写 0xffffffff，44 从
+     * clone 到 futex 等待只隔几行——写者就在 42 继续跑的窗口里。
+     * 清零后布 RO 陷阱，第一笔写留 RIP。 */
+    if (len == 0x1FF000UL) vm_watch_arm(ret + 0x21000);
     return ret;
 }
 
@@ -1387,6 +1392,41 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
                     serial_puts(" w="); serial_puthex64((unsigned long)want);
                     serial_puts("\n");
                     futex_q_add(a1, my);
+                }
+                /* v1.89.92 [fdump] 44 悬案画像探针：44 等 0x15312ae8
+                 * w=0xffffffff 永无 wake（r18999a/r19000a 两轮一致）。
+                 * 该地址落在 [mm] m=0x152f1000 len=0x1ff000 块内偏移
+                 * 0x21ae8（分配时清零，0xffffffff 是运行期写入）——
+                 * dump 等待地址前后各 128 字节 + 44 用户栈窗（栈址
+                 * 0x3e58d68 取自 int.log 44 现场快照，两轮布局稳定），
+                 * 认 glibc 对象身份与返回地址链。只在这类 WAIT 上
+                 * 触发，不刷屏。 */
+                if (want == 0xffffffffUL && a1 >= 0x15000000ULL
+                    && a1 < 0x16000000ULL) {
+                    volatile u32 *dp;
+                    int row, k;
+                    serial_puts("[fdump] t="); serial_putint(my);
+                    serial_puts(" u="); serial_puthex64(a1); serial_puts("\n");
+                    for (row = -8; row < 8; row++) {
+                        dp = (volatile u32 *)(a1 + (long)row * 16);
+                        serial_puthex64((unsigned long)dp); serial_puts(":");
+                        for (k = 0; k < 4; k++) {
+                            serial_puts(" ");
+                            serial_puthex64((unsigned long)dp[k]);
+                        }
+                        serial_puts("\n");
+                    }
+                    serial_puts("[fdump] stk rsp=0000000003e58d68\n");
+                    for (row = 0; row < 12; row++) {
+                        dp = (volatile u32 *)(0x3e58d00ULL
+                                              + (unsigned long)row * 16);
+                        serial_puthex64((unsigned long)dp); serial_puts(":");
+                        for (k = 0; k < 4; k++) {
+                            serial_puts(" ");
+                            serial_puthex64((unsigned long)dp[k]);
+                        }
+                        serial_puts("\n");
+                    }
                 }
                 /* v1.89.26：窗口①二次复查——查值与挂号之间没上锁，
                  * -smp 2 下 waker 可能已写值+WAKE（那时队列还空，
@@ -2859,6 +2899,17 @@ u64 linux_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) {
     dbg_last_sysc = nr;
     int li = sysc_log_i++ & 255;         /* 调试：环形记录调用号 */
     sysc_log[li] = nr;
+    /* v1.89.83：子进程 syscall 轨迹探针——glxtest 卡点定位（02:23 班
+     * r18986c 实锤 glxtest exec 成功后整窗零退出零 [open]，卡在用户态
+     * 还是某个不打印的 syscall 待判）。只打「非主进程非线程」的进程
+     * （如火狐 exec 出来的 glxtest），火狐主进程与线程不打，量可控。 */
+    {
+        struct proc *sc_p = proc_cur();
+        if (sc_p && !sc_p->is_main && !sc_p->is_thread) {
+            serial_puts("[sc] p="); serial_putint(sc_p->pid);
+            serial_puts(" n="); serial_putint((int)nr); serial_puts("\n");
+        }
+    }
     u64 ret = syscall_dispatch(nr, a1, a2, a3, a4, frame);
     /* v1.30：信号边界——先投用户 handler（可能改写现场直接进
      * handler），再查致命（老路，可能返回 EXIT 魔数回 shell） */

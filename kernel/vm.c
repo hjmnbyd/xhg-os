@@ -179,6 +179,20 @@ static void vm_reload_cr3(void) {
 
 /* 页错误恢复：打印一句就跳回 shell 主循环（不返回） */
 static void pf_recover(void) {
+    /* v1.89.89 劫持案定谳修复：pf_recover 原假设「闯祸者=shell 自己的
+     * 前台程序（主进程档案）」，换栈调 task_shell 等于把任意闯祸任务
+     * 改行当 shell——r18995a [dr] 实锤 pid=45（glxtest vfork 子）经此
+     * 入 desktop_run，ret=0x401b7d6 与开机路径同位；这就是五号班
+     * 「glxtest 被劫持替 shell 跑桌面」的入口（[xs] 排除的 user.asm
+     * 两条退出路径之外的第三处，C 侧）。修复：非主进程任务闯祸改走
+     * 标准退场（变僵尸+叫醒等待链，42 的 vfork 循环见 P_ZOMBIE 放行），
+     * 调度器切回 shell，主进程全程无恙。 */
+    if (proc_cur() && !proc_cur_is_main()) {
+        serial_puts("[pfr] pid=");
+        serial_putint(proc_cur_pid());
+        serial_puts(" killed, not hijacked\n");
+        proc_sig_exit();             /* noreturn：非主进程走僵尸退场 */
+    }
     g_exc_nest = 0;              /* v1.89.45：所有回收路径汇点，嵌套账清零防残留误报 */
     console_set_color(0x0C);
     printf("[vm] shell survived, back to prompt.\n");
@@ -248,6 +262,23 @@ void fbuf_put(u32 tag, const void *src, u32 n) {
     hdr[1] = cnt + 1;   /* 计数最后写：半条记录不会被判读 */
 }
 
+/* v1.89.93 [wpf] 44 悬案写者陷阱：布防页（0=未布防）。do_mmap 对
+ * len=0x1ff000 的 B 区大块把「块基址+0x21000」页设 RO，第一笔写
+ * 触发 #PF 进 pf_handler 的 [wpf] 分支留痕放行。 */
+u64 g_watch_page = 0;
+
+void vm_watch_arm(u64 page) {
+    u64 pt = user_pt_for(page);
+    if (!pt) return;
+    u64 *e = &((u64 *)pt)[(page >> 12) & 0x1FF];
+    u64 phys = *e & 0x000FFFFFFFFFF000UL;
+    if (!phys) return;
+    *e = phys | 0x005UL;             /* P|USER，收 W（数据只读陷阱） */
+    g_watch_page = page;
+    vm_reload_cr3();
+    serial_puts("[wpg] p="); serial_puthex64(page); serial_puts("\n");
+}
+
 void pf_handler(u64 *sp) {
     struct pf_frame *f = (struct pf_frame *)sp;
     u64 cr2;
@@ -256,6 +287,30 @@ void pf_handler(u64 *sp) {
     /* v1.89.79 [fbuf] 风暴拍 'S'：每个 #PF 进门先记 fx_t_lit 内存
      * 读值（风暴 2 波/轮全经 pf_stub，环形留最后 127 拍）。 */
     fbuf_put(0x53, fx_t_lit, 16);
+
+    /* v1.89.93 [wpf] 44 悬案写者陷阱：44 等 0x15312xxx 页上的
+     * 0xffffffff（r18999a/r19000a 两轮一致，页在 [mm] m=…len=1ff000
+     * 块内偏移 0x21000，分配时清零、运行期被写）。do_mmap 布防把
+     * 该页设 RO，第一笔写触发 #PF 到这里：留痕 task/cr2/rip/err 后
+     * 解除陷阱（PTE 恢复 RW）并返回重执行写指令——写者无感，抓
+     * 首个写者 RIP 定位 glibc 调用链。一次性陷阱，抓完即撤。 */
+    if (g_watch_page && (f->err & 0x3) == 0x3
+        && (cr2 & ~0xFFFUL) == g_watch_page) {
+        u64 wpt = user_pt_for(g_watch_page);
+        if (wpt) {
+            u64 *we = &((u64 *)wpt)[(g_watch_page >> 12) & 0x1FF];
+            u64 wphys = *we & 0x000FFFFFFFFFF000UL;
+            *we = wphys | 0x007UL;
+        }
+        g_watch_page = 0;
+        serial_puts("[wpf] t="); serial_putint(sched_cur_task());
+        serial_puts(" cr2="); serial_puthex64(cr2);
+        serial_puts(" rip="); serial_puthex64(f->rip);
+        serial_puts(" err="); serial_puthex64(f->err);
+        serial_puts("\n");
+        vm_reload_cr3();
+        return;                      /* 重执行这笔写 */
+    }
 
     if ((f->err & 0x1) && (f->err & 0x2) &&          /* 写了只读页 */
         cr2 >= KERN_BASE && (u64)__ro_end > cr2) {

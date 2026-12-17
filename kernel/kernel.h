@@ -85,6 +85,8 @@ void vm_user_reset_range(u64 va, u64 len); /* 区间解锁（装 ld.so 等局部
 void vm_user_zero_present(u64 lo, u64 hi); /* v1.89.8：安全清零，跳过未映射页（exec-split arena 子空间） */
 void vm_user_protect(u64 va, u64 len, int x, int w);  /* 按段上锁 */
 void vm_user_remap_phys(u64 va, u64 len, u64 phys);   /* v1.75：用户页重映射到指定物理页（memfd 共享映射） */
+void vm_watch_arm(u64 page);                           /* v1.89.93：RO 陷阱页布防（[wpf] 抓写者） */
+extern u64 g_watch_page;                               /* v1.89.93：当前陷阱页（0=未布防） */
 /* ---- v1.79 M5：用户区 B（KASLR 窗口之上，-m 1G 起用） ----
  * 宏定义放公共头：kpti.c 的影子同步也要用同一套边界。 */
 #define UB_LO      0x8000000UL    /* B 区底：KASLR 窗口顶（128MB） */
@@ -334,6 +336,7 @@ void storm_sentinel(void);             /* v1.89.61：#DF 送达路径内哨兵�
 void probe_putc(u64 c);                /* v1.89.61：直写 0x3f8 单字符（isr.asm） */
 void probe_puts(const char *s);        /* v1.89.62：直写 0x3f8 字符串（isr.asm，不碰栈） */
 void probe_nib(unsigned v);            /* v1.89.82：半字节现算直写脉冲（proc.c，vm.c [pfb] 共用） */
+void probe_xs_hit(int which);          /* v1.89.87：user.asm 退出路径劫持抓拍（proc.c，user.asm 调） */
 extern const char fx_t_lit[];          /* v1.89.75："[fx] t=" 共用字面量（proc.c 定义，sched.c 直读同址） */
 void fbuf_put(u32 tag, const void *src, u32 n);  /* v1.89.79：[fbuf] 非串口内存取证（vm.c，pmemsave 回收） */
 extern volatile unsigned int ap_shot_req;  /* v1.89.76：BSP 验尸窗口置旗，AP 见旗即同步拍（sched.c [aps]） */
@@ -445,6 +448,10 @@ struct proc {
     int vfork_waiter;
     /* v1.89.7：exec-split 子标记（页表建在 arena，退场时归还名额） */
     int is_exec_split;
+    /* v1.89.86：exec 成功后待首调度标记——调度器见 1 打 [fst] 首拍
+     * （pid/rip/cs）并清零，验证 exec 成功≠已调度（04:23 班 [urip]
+     * 定谳 glxtest 用户态首拍从未出现）。 */
+    int exec_fresh;
 };
 
 /* ---- v1.70：procfs 伪文件系统（vfs.c）----
@@ -464,6 +471,7 @@ extern char proc_pending_exe[64];      /* v1.83：ffx 预写、proc_create_main 
 int  user_current_uid(void);           /* v1.54：shell 当前身份给兼容层（<0 兜底 1000） */
 void *proc_cur(void);                  /* 当前进程，没有返回 0 */
 int  proc_cur_is_main(void);
+int  proc_cur_pid(void);               /* v1.89.88：探针用当前 pid（无 curp 返 -1） */
 void proc_switch_context(void *prev, void *next);  /* 调度器换人时切 CR3/FS/内核栈 */
 long proc_do_clone(u64 flags, u64 newsp, u64 ptidp, u64 ctidp, u64 tls, u64 *frame);
 void proc_thread_exit(int code);       /* v1.67：线程退场（noreturn） */

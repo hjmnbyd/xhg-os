@@ -1,3 +1,53 @@
+## v1.89.92/93 [fdump]+[wpf] 写者陷阱：44 等待页首写者=firefox 内置 jemalloc 实锤（2026-12-17 16:23 班）
+
+- v1.89.92 [fdump]（futex_wait 处 dump 等待字邻域 32×u32）+ v1.89.93 [wpf]（vm.c g_watch_page/vm_watch_arm RO 陷阱页 P|USER=0x005 + pf_handler 顶部 [wpf] 分支抓首写者后恢复 0x007 放行重执行；linuxabi.c do_mmap bump 路径 len==0x1FF000 对 ret+0x21000 布防，[wpg] 留痕）。契约 18/18，kernel.bin 226072B。
+- r19001a/r19002a 两批（火狐档 1G 三条件齐备）各满窗 t=822s 零 Triple：**[wpf] 命中 pid=42 rip=0x1053a68=firefox-bin+0x53a68（内置 jemalloc chunk 初始化，MOZ_CRASH 字符串 <jemalloc> 实锤）**——0x1FF000 匿名块=jemalloc chunk，44 等待字 0xffffffff 系 jemalloc 堆填充非 spawn 哨兵；全窗无任务 wake 0x15312bd8（唤醒者从未运行）；45 被守卫杀后 42 再 spawn（vfork 子 pid 复用+pthread 46），spawn 链未断。账本约 57 连。判读详见 knowledge.md；下步治本=攻 ld.so 段风暴。
+
+## v1.89.89 pf_recover 守卫验证通过：r18998a 劫持签名消失+42 首次放行（2026-12-17 12:23 班）
+
+- v1.89.89（vm.c pf_recover 顶部非主进程守卫→proc_sig_exit 僵尸退场）合规验证批 r18998a-1（火狐档 1G，圆桌三条件齐备）：满窗 t=819s 零 Triple，`[pfr] pid=45 killed, not hijacked` 守卫命中，[dr] 劫持签名消失（仅开机 pid=-1 一拍），**[vfp] w=45 历史首拍**——42 从 vfork 循环放行。42 放行后 clone×4/futex/pipe/mmap 全活动（进程树最深推进），轮末 42/44 停 futex 等待、46 在跑。fbuf 首页首次离开纯基线（内核地址痕迹，非画窗）。r2 引导间歇失败判无效轮；账本 52 连满窗零 Triple。wip=049fb76。下卡点：42/44 futex 等待的 wake 缺席者。
+
+## r18990a 判读：[fst] 盲区定谳+glxtest 劫持 desktop 主循环实锤（2026-12-17 06:23 班）
+
+- 本班未改内核（wip=593e0fa），判读批 r18990a-1（1G --firefox 满窗 t=822s 零 Triple）：[fst]=0 系探针盲区——exec 后任务原地继续执行不经过调度切换点，[fst] 挂在 sched.c 切换点故永不触发（[hb] 心跳实锤 exec 后 cur=3 一直为当前任务），**[fst]=0 ≠「未上台」**，修法=proc_do_exec return 0 前补拍。重大发现：pid=45（glxtest）活现场为 speaker_play→desktop_run↔mouse_poll——**glxtest 任务被劫持进 shell/desktop 内核代码**，入口收窄 user.asm .exit_path/exit_to_shell（无 is_main 检查，任意触发任务可换回 shell 栈）；fbuf 49 连基线获得新解释（重走开机 desktop 路径重画静态桌面）。工具清理：hunt_reset.py 195 行 FBDBG 调试行删除。
+
+## v1.89.86 [fst] exec 后首调度拍探针落码（2026-12-17 04:23 班）
+
+- 针对复证批定谳的「exec 成功≠已调度」疑点：struct proc 加 exec_fresh 标记（proc.c exec 成功路径置位），调度器切换点（sched.c do_sched_tick 尾）见标记打 [fst] pid/rip/cs 一拍并销账——glxtest 首拍 rip 应为用户入口 0x1002390；整窗无 [fst]=exec 后从未上台，查 sysret/CR3 切换路径。冒烟 r18986sm 128M 满窗 t=819s 零 Triple；契约 18/18，wip=593e0fa 已推。
+
+## v1.89.84/85 [urip] 定谳 firefox 主进程 vfork 丢唤醒竞态 + 先清账再叫醒修复（2026-12-17 04:23 班）
+
+- v1.89.84 [urip] 全任务用户 RIP 采样探针（sched.c，每 5s 扫任务表打印各挂进程中断现场 RIP/CS）：r18987 满窗 t=634s 实锤 glxtest exec 成功进用户态后零 syscall 整窗不退；r18988（t=824s 满窗）定谳 firefox 主进程 i=0 采样 108 次定格 rip=0x4011897（proc_do_clone vfork 循环 hlt 下一条）——**主进程永久卡死 = vfork 丢唤醒竞态**：旧序先 wake 后清 vfork_waiter，双核下父在另一核被叫醒后复查账未清再次入睡，此后无人再叫。
+- v1.89.85 修复（proc.c）：先清 vfork_waiter=-1 再 sched_wake_slot，父醒来必见账清，竞态窗口关死。
+- 复证批 r18989a 判读（接班续跑）：r1 满窗 t=822s 零 Triple，但 firefox 主进程仍 108 次定格 0x4011897——**修复未解锁主卡点**。[urip] 定位三级等待链：pid=42 在 proc_do_clone vfork 循环等 44；pid=44 在 syscall_dispatch 内同类 vfork 循环（0x4007952 读 vfork_waiter→sched_block+hlt）等 45；pid=45 现场 rip 在 desktop_run+0xb0a ↔ mouse_poll+0x6 交替（**活循环**，cs=24）——glxtest exec（[ex] r=0）后从未以用户态现场出现，02:23 班「glxtest 进用户态」结论存疑（exec 成功≠已调度）。r2 引导间歇失败（10 cpu_reset 全实模式零寄存器、零串口）判无效轮。**下程探针方向：exec 后首调度拍（验证 glxtest 用户态首拍 rip=0x1002390 是否出现）**。契约 18/18，wip=6b7a8a4 已推。
+
+## r18986 GL A/B 对照：补 GL 三件解锁 glxtest exec（火狐首次到达），48 连满窗存活（2026-12-17 02:23 班）
+
+- 补库前 r18986a/b 两轮满窗零画窗（47 连）；disk3 外科手术式追加 GL 三件（124→127 条，备份 .bak_r18986）；补库后 r18986c：libGL/libGLdispatch/libGLX 全部打开成功，**火狐首次 exec glxtest**（装载+auxv 就绪），满窗 t=606s 零 Triple，fbuf 仍基线，48 连。画窗未达成；下程观察 glxtest 退出/管道回传收割。内核未动 wip=d0a5a48。
+
+## r18985 画窗观察批判读：满窗存活 45 连，装载深度新锚点 /dev/fb0，fbuf 全窗未离基线（2026-12-17 00:23 班）
+
+- 1G --firefox 1 轮：no reboot in window，心跳 190 拍活满窗（t=398s 单调），零 Triple 零 exit127，[pf]×2 基线风暴两波同型——44→45 连存活。
+- 装载深度新锚点：profile 初始化后 **/dev/fb0 open（ret=6）**→libGL/libGLX 探测 ret=-2（库缺失，备料清单预期）→~2MB+2MB mmap→心跳待窗。
+- fbuf 轮末回收 OK：客户机读值=[pfb]/[pre]/[pst]=静态基线 5B66785D20743D00，kimg/litreal 直读对表全净——满窗未画窗，画窗里程碑未达成（判据建议见 knowledge.md 00:23 班条目）。内核未动 wip=d0a5a48。
+
+## M6b 压测批判读：停滞族零复现，分桶质变——pfx3 全为基线风暴，旧 stall/exit127 阻塞解除（2026-12-16 22:23 班）
+
+- **批况**：stress_e26 smp=2×3（20:45-21:13，v1.89.82，wip=d0a5a48，1G 合规工况——用户 12-13 拍板批参数口径「推荐 1G、最低 128M，巡查不再判违规」），三轮全收官有实数据；22:23 班加跑 2×2 确认批。
+- **分桶质变**：**pfx3 / stall×0 / exit127×0 / pass×0**，对照 v1.89.26 时代 2×20 基线（pf×5/stall×9/exit127×6/pass×0）：**停滞族（内核栈被 ASCII 数字串越界覆写→三重故障重启，45% 高发）零复现**，exit127（30%）零复现。
+- **pf 全为基线风暴**：三轮均 [pf]×2 且逐位=已知两波（0x820497/cr2=0xbb89eb79e7eed236 + 0x4023c70/cr2=0x00002ee27adea9f8），pf 后心跳续走、零 Triple 零冻结；三轮 t= 单调无回绕（回绕检查过）。
+- **装载深度**：ffload ok（entry=0x81f530）→ profile 初始化（.parentlock /etc/resolv.conf compatibility.ini .startup-incomplete、~2MB mmap）→ fbuf 仍静态基线未画窗。M6b「画出窗口」里程碑未到；pass×0 系场景无自出场判据（观察窗打满），非崩溃。
+- **运维修复**：stress_e26.py 收尸竞态——旧 `pkill -f 'ab_img'` 先杀中自己的 sh -c 包装令 subprocess.run 提前返回，孤儿 pkill 扫到下一轮刚 spawn 的 qemu 误杀（0B 假 stall）；改轮次专属模式 `pkill -f 'ab_r{r}_smp'`。日志归档 ff_case_logs/ab_e26_2012s_r{1-3}.log。
+- **纪律对账（提请圆桌更正）**：19:31 晚场圆桌「-m 1G 违规」点名与在档口径冲突（goal.md 批参数口径用户 12-13 已拍板；knowledge「火狐复证批 -m 1G 为既定标准，巡查勿判违规、当班勿互杀」）；18:52/20:19 两批共 5 轮被外部 pkill 击落记 0B 假 stall——按在档口径，当班互杀才是违规。
+
+## 真猎批 r18984a/b 判读：A/B 对照定谳闭环——风暴窗双净，0x5B 洪流伪象确认不复现，读伪象案收官（2026-12-16 16:23 班）
+
+- **真猎批 2 轮（1 轮批连跑，1G --firefox）**：r18984a（心跳满窗 t=484s 收官）+ r18984b（t=819s 收官），两轮零 Triple 零冻结，**44 连存活不破**；内核未动（wip 维持 d0a5a48）。
+- **风暴同型稳定**：两轮均 [pf]×2，与 r18983sm 逐位一致（rip=0x820497 cr2=0xbb89eb79e7eed236 + rip=0x4023c70 cr2=0x00002ee27adea9f8），钥匙⑲口径。
+- **A/B 对照定谳（预期「脉冲净+字节读脏」，实测「双净」）**：风暴窗（t≈282s）内 [pre]/[pst] 夹读两轮四拍全部=`5B.66.78.5D.20.74.3D.00`×9 逐位一致、[pre]=[pst]，**0x5B×96 洪流伪象确认不复现**。结合 v1.89.80/78 实锤（洪流/"[=t]/" 碎片均出自旧 probe_puts 字符串读路径），**读伪象与旧字符串读法绑定**——v1.89.82 脉冲化+现算读法后伪象无载体，探针链路在风暴窗内稳定。
+- **四路对表全净（r18984a）**：kimg 静态基线（P+0x35508）=litreal 宿主直读=[fx] lit 客户机 u64 读=[pre]/[pst] 字节读，逐位=静态基线 5B66785D20743D00，内存从未真脏再证。
+- **收官结论**：读伪象案闭环（伪象仅存在于已拆除的旧字符串读法）；探针链路稳固，**回 M6b 图形化主线**（test_m6b_exe26 系列 + stress_e26.py）。
+
 ## v1.89.82 落码：探针输出单字符脉冲化——验尸全链标签 probe_putc 立即数直写+hex 现算（废字符串读/查表读/静态缓冲写读），风暴路径零 rodata 读零栈写（2026-12-16 14:23 班）
 
 - **依据**：12:23 班终章判别定谳——内存从未真脏，读伪象收敛在 probe_puts 读→打印路径（TCG 翻译层）。本版把可被改写的「读」从打印路径整体拆除：**标签文本逐字节不变，串口对表格式兼容**。
