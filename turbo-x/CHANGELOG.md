@@ -1,5 +1,31 @@
 # XHG Turbo X 更新记录
 
+## V1.7 — 2026-12-17
+
+### 用户程序经系统调用写盘：磁盘 MFS 接入 VFS，重启后仍在
+
+V1.5/V1.6 的磁盘 MFS 只在 shell 测试命令里直接调用，ring-3 用户程序的 `OPEN/READ/FWRITE/CLOSE` 仍只走内存 MFS，重启即丢。本版把磁盘 MFS 接入 VFS 系统调用路径，用户程序可以像写内存文件一样把文件持久化到 ATA 磁盘。
+
+- **`kernel/vfs.c`（重写）**：新增 16 项 fd 表，每个 fd 记录 backing 是磁盘 MFS 还是内存 MFS；`vfs_open` 在磁盘已挂载时优先走 `dmfs_lookup`/`dmfs_create`，`vfs_read`/`vfs_write`/`vfs_close` 按 fd 表分发到 `dmfs_read`/`dmfs_write` 或内存 MFS；`vfs_list` 在磁盘挂载时列磁盘目录。内存 MFS 路径行为不变。
+- **`user/u_f.S`（新增）**：ring-3 磁盘持久化演示程序，`OPEN(persist.txt, O_CREAT|O_WRONLY)` → `FWRITE` 写入 `XHG disk persist OK` → `CLOSE` → 重新 `OPEN O_RDONLY` → `READ` 到栈缓冲 → `WRITE` 回显 → `CLOSE` → `exit(0)`。
+- **`kernel/shell.c`**：新增 `shell_disk_user_test`（`-DXHG_AUTO_DISK_USER`，挂载磁盘后启动 u_f）与 `shell_disk_user_verify`（`-DXHG_AUTO_DISK_USER_VERIFY`，第二次启动挂载并读回 `persist.txt` 比对）。
+- **`kernel/main.c` / `build.sh`**：新增 `XHG_AUTO_DISK_USER`、`XHG_AUTO_DISK_USER_VERIFY` 测试镜像 `floppy_disk_user.img` / `floppy_disk_user_verify.img`；用户程序构建循环加入 u_f。
+- **`kernel/xhg.h`**：版本升到 V1.7，新增两个测试 harness 声明。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67461120 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM，IDE 启动 + 第二块 IDE 磁盘）：
+  - 写盘轮：u_f 经系统调用写 `persist.txt` 并读回 `XHG disk persist OK`，`exit=0`。
+  - 持久化轮：第二次启动挂载同一磁盘，`DISK_USER_PERSIST_OK: XHG disk persist OK`。
+  - 回归：`XHG_AUTO_USER` 四进程全部 exit=0、u_c 写 u_d 读回；`XHG_AUTO_FAULT` u_e exit=270、u_a exit=0；`XHG_AUTO_TEST` preempt_switches=7、exit=0；`XHG_AUTO_DISK` `DISK_READ_OK`、`DISK_PERSIST_OK`；`XHG_AUTO_DISK_UNLINK` `A_UNLINK_OK`/`REUSE_OK`/`DISK_UNLINK_OK`，`DISK_UNLINK_PERSIST_OK`；默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 用户态内存隔离进一步加固：用户页表与内核页表完全分离、内核栈不映射进用户地址空间（需 syscall/异常入口切 CR3）。
+- 内核态 spin 任务在真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理（当前位图顺序分配，不做压缩）。
+
 ## V1.6 — 2026-12-17
 
 ### 磁盘 MFS 删除与空间回收：unlink 后扇区可复用

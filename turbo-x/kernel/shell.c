@@ -394,6 +394,97 @@ void shell_disk_unlink_verify(void)
 }
 #endif
 
+/* V1.7: user-program disk persistence regression. Mounts the disk MFS, then
+ * launches u_f which writes persist.txt through the OPEN/FWRITE/READ syscalls
+ * and reads it back. Only compiled into the XHG_AUTO_DISK_USER test image. */
+#ifdef XHG_AUTO_DISK_USER
+extern const u8 _binary_u_f_elf_start[];
+extern const u8 _binary_u_f_elf_end[];
+
+void shell_disk_user_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[disk-user] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[disk-user] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[disk-user] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+    u64 f_size = (u64)_binary_u_f_elf_end - (u64)_binary_u_f_elf_start;
+    i32 pf = uproc_create("u_f", _binary_u_f_elf_start, f_size);
+    if (pf < 0) {
+        console_puts("[disk-user] u_f create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[disk-user] launched u_f pid=");
+    print_dec((u64)pf);
+    console_puts("\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[disk-user] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
+/* V1.7: persistence verify after a second boot. Mounts the disk, reads
+ * persist.txt back and compares to the payload u_f wrote. Only compiled into
+ * the XHG_AUTO_DISK_USER_VERIFY test image. */
+#ifdef XHG_AUTO_DISK_USER_VERIFY
+static const char du_payload[] = "XHG disk persist OK\n";
+
+void shell_disk_user_verify(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[disk-user-verify] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[disk-user-verify] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    i32 idx = dmfs_lookup("persist.txt");
+    if (idx < 0) {
+        console_puts("[disk-user-verify] persist.txt not found\n");
+        for (;;) asm volatile("hlt");
+    }
+    char buf[64];
+    for (int i = 0; i < 64; i++) buf[i] = 0;
+    i32 r = dmfs_read(idx, buf, sizeof(buf) - 1);
+    if (r < 0) {
+        console_puts("[disk-user-verify] read failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (xhg_strcmp(buf, du_payload) == 0) {
+        console_puts("[disk-user-verify] DISK_USER_PERSIST_OK: ");
+        console_puts(buf);
+        console_puts("\n");
+    } else {
+        console_puts("[disk-user-verify] DISK_USER_PERSIST_FAIL: ");
+        console_puts(buf);
+        console_puts("\n");
+    }
+    for (;;) asm volatile("hlt");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

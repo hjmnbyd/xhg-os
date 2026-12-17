@@ -47,6 +47,12 @@ void kmain(void)
 #elif defined(XHG_AUTO_DISK_UNLINK_VERIFY)
     /* V1.6: unlink persistence verify after a second boot (test image). */
     shell_disk_unlink_verify();
+#elif defined(XHG_AUTO_DISK_USER)
+    /* V1.7: user-program disk persistence write/readback (test image). */
+    shell_disk_user_test();
+#elif defined(XHG_AUTO_DISK_USER_VERIFY)
+    /* V1.7: user-program disk persistence verify after a second boot. */
+    shell_disk_user_verify();
 #else
     shell_run_line("help");
 #endif
