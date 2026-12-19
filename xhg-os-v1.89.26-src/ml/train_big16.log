@@ -1,0 +1,33 @@
+corpus 25881 bytes
+resumed from step 2000 lr 0.00020
+step 2020 loss 0.9285 lr 0.00020 elapsed 46s
+step 2040 loss 1.0826 lr 0.00020 elapsed 90s
+step 2060 loss 0.9995 lr 0.00020 elapsed 135s
+step 2080 loss 1.0792 lr 0.00020 elapsed 179s
+step 2100 loss 0.9966 lr 0.00020 elapsed 224s
+step 2120 loss 1.0294 lr 0.00020 elapsed 269s
+step 2140 loss 0.8925 lr 0.00020 elapsed 313s
+step 2160 loss 0.9658 lr 0.00020 elapsed 358s
+step 2180 loss 0.8119 lr 0.00020 elapsed 404s
+step 2200 loss 1.1905 lr 0.00020 elapsed 448s
+ckpt saved at step 2200
+step 2220 loss 1.0213 lr 0.00020 elapsed 493s
+step 2240 loss 0.9422 lr 0.00020 elapsed 537s
+step 2260 loss 0.9312 lr 0.00020 elapsed 581s
+step 2280 loss 0.9776 lr 0.00020 elapsed 625s
+step 2300 loss 1.0282 lr 0.00020 elapsed 670s
+step 2320 loss 0.8956 lr 0.00020 elapsed 714s
+step 2340 loss 0.7450 lr 0.00020 elapsed 758s
+step 2360 loss 0.8594 lr 0.00020 elapsed 803s
+step 2380 loss 0.9708 lr 0.00020 elapsed 847s
+step 2400 loss 0.9394 lr 0.00020 elapsed 892s
+ckpt saved at step 2400
+step 2420 loss 0.7617 lr 0.00020 elapsed 938s
+step 2440 loss 1.0566 lr 0.00020 elapsed 983s
+step 2460 loss 0.9156 lr 0.00020 elapsed 1027s
+step 2480 loss 0.9427 lr 0.00020 elapsed 1072s
+step 2500 loss 0.8112 lr 0.00020 elapsed 1116s
+step 2520 loss 0.6192 lr 0.00020 elapsed 1161s
+step 2540 loss 0.8883 lr 0.00020 elapsed 1205s
+step 2560 loss 0.9620 lr 0.00020 elapsed 1250s
+step 2580 loss 0.8267 lr 0.00020 elapsed 1294s

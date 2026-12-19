@@ -1,0 +1,10 @@
+corpus 25881 bytes
+resumed from step 1400 lr 0.00050
+step 1420 loss 1.4550 lr 0.00050 elapsed 45s
+step 1440 loss 1.5308 lr 0.00050 elapsed 89s
+step 1460 loss 1.6828 lr 0.00050 elapsed 134s
+step 1480 loss 1.5039 lr 0.00050 elapsed 179s
+step 1500 loss 1.2980 lr 0.00050 elapsed 223s
+step 1520 loss 1.3636 lr 0.00020 elapsed 268s
+step 1540 loss 1.2027 lr 0.00020 elapsed 313s
+step 1560 loss 1.2070 lr 0.00020 elapsed 357s

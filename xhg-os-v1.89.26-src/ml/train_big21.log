@@ -1,0 +1,22 @@
+corpus 25881 bytes
+resumed from step 5600 lr 0.00020
+corpus 25881 bytes
+resumed from step 5600 lr 0.00020
+step 5620 loss 0.5858 lr 0.00020 elapsed 45s
+step 5640 loss 0.7008 lr 0.00020 elapsed 89s
+step 5660 loss 0.6480 lr 0.00020 elapsed 133s
+step 5680 loss 0.7532 lr 0.00020 elapsed 177s
+step 5700 loss 0.6298 lr 0.00020 elapsed 221s
+step 5720 loss 0.6932 lr 0.00020 elapsed 265s
+step 5740 loss 0.5372 lr 0.00020 elapsed 309s
+step 5760 loss 0.5719 lr 0.00020 elapsed 354s
+step 5780 loss 0.4427 lr 0.00020 elapsed 398s
+step 5800 loss 0.7257 lr 0.00020 elapsed 442s
+ckpt saved at step 5800
+step 5820 loss 0.6180 lr 0.00020 elapsed 487s
+step 5840 loss 0.5856 lr 0.00020 elapsed 531s
+step 5860 loss 0.4832 lr 0.00020 elapsed 575s
+step 5880 loss 0.5110 lr 0.00020 elapsed 619s
+step 5900 loss 0.6267 lr 0.00020 elapsed 662s
+step 5920 loss 0.5630 lr 0.00020 elapsed 706s
+step 5940 loss 0.3858 lr 0.00020 elapsed 750s

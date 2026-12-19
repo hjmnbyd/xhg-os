@@ -1,0 +1,54 @@
+corpus 25881 bytes
+resumed from step 200 lr 0.00100
+step 220 loss 3.1323 lr 0.00100 elapsed 43s
+step 240 loss 2.7080 lr 0.00100 elapsed 86s
+step 260 loss 3.0427 lr 0.00100 elapsed 129s
+step 280 loss 2.6192 lr 0.00100 elapsed 173s
+step 300 loss 2.3685 lr 0.00100 elapsed 216s
+step 320 loss 2.4864 lr 0.00100 elapsed 260s
+step 340 loss 2.4010 lr 0.00100 elapsed 304s
+step 360 loss 2.3832 lr 0.00100 elapsed 348s
+step 380 loss 2.4767 lr 0.00100 elapsed 391s
+step 400 loss 2.3222 lr 0.00100 elapsed 435s
+ckpt saved at step 400
+step 420 loss 2.3458 lr 0.00100 elapsed 479s
+step 440 loss 2.3057 lr 0.00100 elapsed 523s
+step 460 loss 2.3024 lr 0.00100 elapsed 567s
+step 480 loss 2.3698 lr 0.00100 elapsed 612s
+step 500 loss 2.0672 lr 0.00100 elapsed 656s
+step 520 loss 2.3567 lr 0.00100 elapsed 700s
+step 540 loss 2.0148 lr 0.00100 elapsed 745s
+step 560 loss 2.0274 lr 0.00100 elapsed 789s
+step 580 loss 2.1052 lr 0.00100 elapsed 833s
+step 600 loss 2.0373 lr 0.00100 elapsed 878s
+ckpt saved at step 600
+step 620 loss 1.8834 lr 0.00100 elapsed 922s
+step 640 loss 2.2225 lr 0.00100 elapsed 967s
+step 660 loss 1.9146 lr 0.00100 elapsed 1011s
+step 680 loss 2.0090 lr 0.00100 elapsed 1056s
+step 700 loss 1.8404 lr 0.00100 elapsed 1100s
+step 720 loss 1.8469 lr 0.00100 elapsed 1145s
+step 740 loss 1.8443 lr 0.00100 elapsed 1189s
+step 760 loss 1.9329 lr 0.00100 elapsed 1234s
+step 780 loss 1.8841 lr 0.00100 elapsed 1278s
+step 800 loss 1.7809 lr 0.00100 elapsed 1322s
+ckpt saved at step 800
+step 820 loss 1.7270 lr 0.00100 elapsed 1367s
+step 840 loss 1.8499 lr 0.00100 elapsed 1412s
+step 860 loss 1.7986 lr 0.00100 elapsed 1456s
+step 880 loss 1.7237 lr 0.00100 elapsed 1501s
+step 900 loss 1.7581 lr 0.00100 elapsed 1545s
+step 920 loss 1.7219 lr 0.00100 elapsed 1589s
+step 940 loss 1.7441 lr 0.00100 elapsed 1633s
+step 960 loss 1.7891 lr 0.00100 elapsed 1678s
+step 980 loss 1.5864 lr 0.00100 elapsed 1722s
+step 1000 loss 1.7491 lr 0.00100 elapsed 1767s
+ckpt saved at step 1000
+step 1020 loss 1.5919 lr 0.00050 elapsed 1812s
+step 1040 loss 1.5377 lr 0.00050 elapsed 1856s
+step 1060 loss 1.4498 lr 0.00050 elapsed 1901s
+step 1080 loss 1.4478 lr 0.00050 elapsed 1946s
+step 1100 loss 1.4613 lr 0.00050 elapsed 1990s
+step 1120 loss 1.6098 lr 0.00050 elapsed 2035s
+step 1140 loss 1.6234 lr 0.00050 elapsed 2079s
+step 1160 loss 1.3852 lr 0.00050 elapsed 2124s
