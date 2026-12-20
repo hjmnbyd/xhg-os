@@ -7,7 +7,7 @@
 V1.7 遗留「用户页表与内核页表完全分离、内核栈不映射进用户地址空间」。本版采用「trap 全程留在用户 PML4」的隔离模型：用户 PML4 把 0..128 MB 低内存（内核镜像、IDT/GDT/TSS、VGA、内核栈、up[] 进程表）以 2 MB 大页映射为 supervisor-only（U/S=0），ring-3 读/写这些地址直接触发 #PF；C 处理函数仍在该 PML4 内运行，可正常访问内核数据和用户缓冲。入口不再切 CR3，出口由 stub 按目标进程 PML4 恢复。
 
 - **`kernel/vm.c`**：`vm_create_user_space` 不再复制全局 `pml4` 条目，改为在用户 PML4 内把 0..128 MB 映射为 supervisor-only 2 MB 大页（PTE_P|PTE_RW|PTE_PS，无 PTE_US）；新增 `vm_kernel_pml4_phys` 供内核任务路径兜底；删除 `vm_switch_cr3`；`pml4` 改为非静态供 stub 引用。
-- **`kernel/isr.S`**：新增 `XHG_EXIT_RESTORE` 宏，仅当 `xhg_return_cr3` 非零时才写 CR3（内核任务路径置 0 跳过），在 isr/irq/syscall 三个 stub 的 iretq 前调用；恢复前保存 rax 避免被 CR3 加载覆盖。
+- **`kernel/isr.S`**：新增 `XHG_EXIT_RESTORE` 宏，仅当 `xhg_return_cr3` 非零时才写 CR3（内核任务路径置 0 跳过），在 isr/irq/syscall 三个 stub 的 iretq 前调用；宏内先 push/pop 保护被恢复的 rax，避免 CR3 加载覆盖中断返回值（这是 TEST 自旋 worker 提前退出的根因）。
 - **`kernel/uproc.c`**：新增全局 `xhg_return_cr3`，`uproc_enter_first`/`uproc_preempt`/`uproc_exit`/`uproc_yield` 不再直接 `vm_switch_cr3`，改为记录目标 PML4 交给 stub 恢复；新增 `uproc_current_pml4` 供 syscall 停留路径使用。
 - **`kernel/syscall.c`**：syscall 停留（exit/yield 返回 0）时把 `xhg_return_cr3` 设为当前进程 PML4，无进程时回退内核 PML4。
 - **`kernel/proc.c`**：内核态 spin 任务 tick 路径把 `xhg_return_cr3` 置 0，stub 跳过 CR3 恢复，恢复 V1.7 内核任务不碰 CR3 的行为。
@@ -16,11 +16,13 @@ V1.7 遗留「用户页表与内核页表完全分离、内核栈不映射进用
 
 ### 校验
 
-- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67457024 = 0x4055000 < 0x4500000）。
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 约 67461120 = 0x4056000 < 0x4500000）。
 - QEMU TCG（core2duo、128M、无 KVM）：
   - `XHG_AUTO_USER`：u_a/u_b/u_c/u_d 全部 exit=0，u_c 写 test.txt、u_d 读回。
   - `XHG_AUTO_FAULT`：u_e 读 supervisor 页触发 vector=14 error=5，exit=270（0x100+14），同轮 u_a 正常 exit=0。
-  - `XHG_AUTO_TEST`：spin worker 到达 ticks=77、exit=0、preempt_switches=7。
+  - `XHG_AUTO_TEST`：spin worker 到达 ticks=77、exit=0、preempt_switches=7（与 V1.7 基线一致）。
+  - `XHG_AUTO_DISK_USER`：u_f 写 persist.txt 并读回 `XHG disk persist OK`；二次启动 `DISK_USER_PERSIST_OK`。
+  - `XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK，二次启动 `DISK_UNLINK_PERSIST_OK`。
   - 默认镜像启动到 shell 无异常。
 
 ### 尚未完成
