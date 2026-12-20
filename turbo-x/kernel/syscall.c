@@ -197,5 +197,10 @@ u64 xhg_syscall_entry(struct xhg_frame *f)
     u64 ret = xhg_syscall(f, nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     f->rax = ret;
     /* V1.1: return the frame to switch to (exit/yield), or 0 to stay. */
+    if (xhg_syscall_next_frame == 0) {
+        /* V1.8: stay on the current process; restore its user PML4. */
+        u64 p = uproc_current_pml4();
+        xhg_return_cr3 = p ? p : vm_kernel_pml4_phys();
+    }
     return xhg_syscall_next_frame;
 }

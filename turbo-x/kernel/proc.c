@@ -228,7 +228,11 @@ u64 irq_tick_handler(struct xhg_frame *frame)
     timer_tick();
     if (uproc_is_running())
         return uproc_preempt(frame);
-    return task_preempt(frame);
+    /* V1.8: kernel tasks run in the global kernel PML4; do not touch CR3 on
+     * return (xhg_return_cr3=0 makes the stub skip the restore). */
+    u64 next = task_preempt(frame);
+    xhg_return_cr3 = 0;
+    return next;
 }
 
 static const char *state_name(i32 state)

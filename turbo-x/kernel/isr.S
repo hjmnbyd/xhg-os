@@ -9,6 +9,24 @@
  */
 .text
 .extern xhg_exception_handler
+.extern pml4
+.extern xhg_return_cr3
+
+/* V1.8: traps run in the user PML4. The kernel image, IDT/GDT/TSS and low
+ * memory are mapped supervisor-only (U/S=0) in the user PML4, so the C handler
+ * can run and reach user buffers, while ring-3 cannot read kernel memory.
+ * No CR3 switch on entry; on exit we restore the target process's PML4 so a
+ * context switch resumes the next process in its own address space. */
+.macro XHG_EXIT_RESTORE
+    /* Preserve the restored rax: the CR3 load clobbers it. */
+    push %rax
+    mov xhg_return_cr3(%rip), %rax
+    test %rax, %rax
+    jz 1f
+    mov %rax, %cr3
+1:
+    pop %rax
+.endm
 
 .macro ISR_NOERR vec
 .globl isr_\vec
@@ -90,6 +108,7 @@ xhg_isr_common:
     pop %r14
     pop %r15
     add $16, %rsp          /* skip vector + error */
+    XHG_EXIT_RESTORE
     iretq
 
 /* IRQ0 (PIT timer). The CPU does not push an error code, so push a dummy.
@@ -144,6 +163,7 @@ xhg_irq_common:
     pop %r14
     pop %r15
     add $16, %rsp          /* skip vector + error */
+    XHG_EXIT_RESTORE
     iretq
 
 /* V1.0: int 0x80 native syscall gate (DPL=3). Saves the full frame, calls
@@ -209,4 +229,5 @@ xhg_syscall_common:
     pop %r14
     pop %r15
     add $16, %rsp          /* skip vector + error */
+    XHG_EXIT_RESTORE
     iretq

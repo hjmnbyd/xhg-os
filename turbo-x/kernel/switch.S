@@ -66,8 +66,8 @@ xhg_switch_full:
     iretq
 
 /* V1.1: enter the first user process. rdi = pointer to a saved ring-3 frame
- * (r15..rax, vector, error, rip, cs, rflags, rsp, ss). Load it onto the stack
- * and iretq into ring 3. */
+ * (r15..rax, vector, error, rip, cs, rflags, rsp, ss). Load it onto the stack,
+ * restore CR3 to the target user PML4 (V1.8) and iretq into ring 3. */
 .globl xhg_iretq_frame
 xhg_iretq_frame:
     mov %rdi, %rsp
@@ -87,4 +87,9 @@ xhg_iretq_frame:
     pop %r14
     pop %r15
     add $16, %rsp          /* skip vector + error */
+    /* Preserve the restored user rax across the CR3 load. */
+    push %rax
+    mov xhg_return_cr3(%rip), %rax
+    mov %rax, %cr3
+    pop %rax
     iretq

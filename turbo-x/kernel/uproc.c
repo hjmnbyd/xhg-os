@@ -39,6 +39,20 @@ static struct uproc up[UPROC_MAX];
 static i32 up_current = -1;
 static u32 up_next_pid = 1;
 
+/* V1.8: CR3 to restore before iretq. The trap path stays in the current user
+ * PML4; the C handler records the target PML4 here and the stub restores it
+ * after popping the frame. Set by uproc_preempt/exit/yield and the syscall/
+ * exception entry wrappers. */
+u64 xhg_return_cr3 = 0;
+
+/* V1.8: current running process's PML4 (for the stub CR3 restore on stay). */
+u64 uproc_current_pml4(void)
+{
+    if (up_current < 0)
+        return 0;
+    return up[up_current].pml4;
+}
+
 void uproc_init(void)
 {
     for (u32 i = 0; i < UPROC_MAX; i++) {
@@ -115,8 +129,9 @@ i32 uproc_create(const char *name, const void *image, u64 size)
     return XHG_ERANGE;
 }
 
-/* Pick the first READY process, switch CR3, mark running, return its frame.
- * Called from the shell `run` path to enter ring 3. Returns 0 if none. */
+/* Pick the first READY process, mark running, return its frame. V1.8: do NOT
+ * switch CR3 here; xhg_iretq_frame pops the frame in the kernel PML4 and restores
+ * CR3 to the target user PML4 before iretq. Returns 0 if none. */
 u64 uproc_enter_first(void)
 {
     i32 next = uproc_pick_next();
@@ -125,7 +140,7 @@ u64 uproc_enter_first(void)
     up_current = next;
     up[next].state = UPROC_RUNNING;
     up[next].quantum = UPROC_QUANTUM;
-    vm_switch_cr3(up[next].pml4);
+    xhg_return_cr3 = up[next].pml4;
     return (u64)up[next].frame;
 }
 
@@ -138,6 +153,7 @@ u64 uproc_preempt(struct xhg_frame *frame)
 
     if (up[up_current].quantum > 0) {
         up[up_current].quantum--;
+        xhg_return_cr3 = up[up_current].pml4;
         return 0;
     }
 
@@ -150,13 +166,14 @@ u64 uproc_preempt(struct xhg_frame *frame)
     if (next < 0) {
         up[up_current].state = UPROC_RUNNING;
         up[up_current].quantum = UPROC_QUANTUM;
+        xhg_return_cr3 = up[up_current].pml4;
         return 0;
     }
 
     up_current = next;
     up[next].state = UPROC_RUNNING;
     up[next].quantum = UPROC_QUANTUM;
-    vm_switch_cr3(up[next].pml4);
+    xhg_return_cr3 = up[next].pml4;
     return (u64)up[next].frame;
 }
 
@@ -177,7 +194,7 @@ u64 uproc_exit(i32 code)
     up_current = next;
     up[next].state = UPROC_RUNNING;
     up[next].quantum = UPROC_QUANTUM;
-    vm_switch_cr3(up[next].pml4);
+    xhg_return_cr3 = up[next].pml4;
     return (u64)up[next].frame;
 }
 
@@ -201,7 +218,7 @@ u64 uproc_yield(struct xhg_frame *frame)
     up_current = next;
     up[next].state = UPROC_RUNNING;
     up[next].quantum = UPROC_QUANTUM;
-    vm_switch_cr3(up[next].pml4);
+    xhg_return_cr3 = up[next].pml4;
     return (u64)up[next].frame;
 }
 

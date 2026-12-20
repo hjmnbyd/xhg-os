@@ -11,8 +11,9 @@
 #define MB2     (2ULL * 1024 * 1024)
 #define PAGE4K  4096ULL
 
-/* Static tables in BSS, page-aligned. */
-static u64 pml4[512] __attribute__((aligned(4096)));
+/* Static tables in BSS, page-aligned. pml4 is non-static so the trap stubs
+ * (isr.S) can load its physical address to switch CR3 on entry (V1.8). */
+u64 pml4[512] __attribute__((aligned(4096)));
 static u64 pdpt[512] __attribute__((aligned(4096)));
 static u64 pd[512]  __attribute__((aligned(4096)));
 static u64 pt_kern[512] __attribute__((aligned(4096)));
@@ -125,9 +126,12 @@ i32 vm_map_region(u64 virt, u64 phys, u64 pages, u32 flags)
     return XHG_OK;
 }
 
-/* V1.1: allocate a fresh PML4 for a user process and copy the kernel-shared
- * entries from the global pml4 so kernel code/data and the syscall stack stay
- * reachable after CR3 switch. Returns the PML4 physical address, or 0. */
+/* V1.8: allocate a fresh PML4 for a user process. The user PML4 holds the user
+ * ELF/stack mappings (added later by vm_map_user_in) and maps low memory
+ * 0..128 MB supervisor-only (U/S=0) so the C handler can run in this PML4 and
+ * reach the console/IDT/GDT while ring-3 cannot read or write any of it. The
+ * trap path stays in the user PML4; CR3 is restored to the target process on
+ * exit. Returns the PML4 physical address, or 0. */
 u64 vm_create_user_space(void)
 {
     if (user_pml4_used >= USER_PML4_POOL)
@@ -135,11 +139,30 @@ u64 vm_create_user_space(void)
     u64 *newp = user_pml4_pool[user_pml4_used++];
     for (u32 i = 0; i < 512; i++)
         newp[i] = 0;
-    for (u32 i = 0; i < 512; i++) {
-        if (pml4[i])
-            newp[i] = pml4[i];
+
+    /* 1) Low memory 0..128 MB mapped supervisor-only (U/S=0) as 2 MB large pages.
+     * This covers the kernel image, IDT/GDT/TSS, VGA buffer and the kernel stack
+     * so the C handler can run in this PML4 and reach console/IDT/GDT. Ring-3
+     * cannot read or write any of it; the isolation boundary is the U/S bit. */
+    {
+        u64 *pml4p = (u64 *)newp;
+        u64 *pdpt = alloc_table2();
+        u64 *pd = alloc_table2();
+        if (!pdpt || !pd)
+            return 0;
+        pml4p[0] = (u64)pdpt | PTE_P | PTE_RW;
+        pdpt[0] = (u64)pd | PTE_P | PTE_RW;
+        for (u32 i = 0; i < 64; i++)
+            pd[i] = (u64)i * MB2 | PTE_P | PTE_RW | PTE_PS;
     }
+
     return (u64)newp;
+}
+
+/* V1.8: kernel PML4 physical address for the trap stub CR3 switch. */
+u64 vm_kernel_pml4_phys(void)
+{
+    return (u64)&pml4;
 }
 
 /* V1.1: map a user virtual region into a specific PML4. Walks/creates
@@ -191,12 +214,6 @@ i32 vm_map_user_in(u64 pml4_phys, u64 virt, u64 phys, u64 pages, u64 flags)
         pt[pti + i] = (phys + i * PAGE4K) | f;
     }
     return XHG_OK;
-}
-
-/* V1.1: switch CR3 to a user process address space. */
-void vm_switch_cr3(u64 pml4_phys)
-{
-    asm volatile("mov %0, %%cr3" :: "r"(pml4_phys) : "memory");
 }
 
 /* V1.0: map a user virtual region into the global pml4 (legacy single-process
