@@ -165,6 +165,25 @@ u64 vm_kernel_pml4_phys(void)
     return (u64)&pml4;
 }
 
+/* V1.9: attach a user process's high-half PML4 entries into the kernel PML4.
+ * After the trap entry switches CR3 to the kernel PML4, the C handler runs in
+ * the real kernel address space and needs to dereference user buffers (syscall
+ * WRITE/READ/FWRITE/OPEN path). The user PML4's high-half entries (indices
+ * 256..511, user virtual range) are copied into the kernel PML4 so the kernel
+ * walks the same PDPT/PD/PT tables; low memory (index 0) stays the kernel's
+ * own identity mapping and is never overwritten. Called on syscall entry. */
+void vm_attach_user_space(u64 user_pml4_phys)
+{
+    if (!user_pml4_phys)
+        return;
+    u64 *src = (u64 *)user_pml4_phys;
+    /* Copy every non-low-memory entry (indices 1..511); index 0 stays the
+     * kernel's own W^X identity mapping. User ELF/stack live at 0x700000000000
+     * which is PML4 index 224, so the range must start at 1, not 256. */
+    for (u32 i = 1; i < 512; i++)
+        pml4[i] = src[i];
+}
+
 /* V1.1: map a user virtual region into a specific PML4. Walks/creates
  * PML4/PDPT/PD/PT as needed and splits an existing 2 MB large page.
  * flags: PTE_RW (writable), PTE_XD (non-executable); PTE_P|PTE_US always. */

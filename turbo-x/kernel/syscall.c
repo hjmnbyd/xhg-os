@@ -194,6 +194,10 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
 u64 xhg_syscall_entry(struct xhg_frame *f)
 {
     u64 nr = f->rax;
+    /* V1.9: entry switched CR3 to the kernel PML4; attach the current
+     * process's user mappings so the handler can dereference user buffers. */
+    if (uproc_is_running())
+        vm_attach_user_space(uproc_current_pml4());
     u64 ret = xhg_syscall(f, nr, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     f->rax = ret;
     /* V1.1: return the frame to switch to (exit/yield), or 0 to stay. */

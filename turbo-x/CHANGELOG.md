@@ -1,5 +1,34 @@
 # XHG Turbo X 更新记录
 
+## V1.9 — 2026-12-21
+
+### 独立内核 PML4：trap 入口切 CR3 到内核 PML4，出口恢复目标用户 PML4
+
+V1.8 采用「trap 全程留在用户 PML4」的 U/S 位隔离，内核仍运行在用户地址空间。本版改为真正独立的内核 PML4：trap 入口把 CR3 切到内核 `pml4`，C 处理函数运行在真实内核地址空间；syscall 入口把当前进程的用户 PML4 高半条目拷进内核 PML4，使 handler 能解引用用户缓冲（WRITE/READ/FWRITE/OPEN 路径）；出口由 `XHG_EXIT_RESTORE` 按 `xhg_return_cr3` 恢复目标用户 PML4。
+
+- **`kernel/vm.c`**：新增 `vm_attach_user_space(user_pml4_phys)`，把用户 PML4 的 index 1..511 条目拷进内核 `pml4`（index 0 保留内核自身 W^X 身份映射不覆盖）。用户 ELF/栈位于 0x700000000000（PML4 index 224），所以拷贝从 1 开始而非 256。
+- **`kernel/isr.S`**：新增 `XHG_ENTRY_KERNEL_CR3` 宏（push rax → mov $pml4 → mov %cr3 → pop rax），在 isr/irq/syscall 三个 common 入口 `mov %rsp,%rdi` 之后、`call` 之前插入；出口沿用 V1.8 的 `XHG_EXIT_RESTORE` 按 `xhg_return_cr3` 恢复目标 PML4。
+- **`kernel/syscall.c`**：`xhg_syscall_entry` 在 dispatch 前，若有运行中的用户进程则调用 `vm_attach_user_space(uproc_current_pml4())`；停留路径仍把 `xhg_return_cr3` 设为当前进程 PML4，无进程时回退内核 PML4。
+- **`kernel/xhg.h`**：版本升到 V1.9，声明 `vm_attach_user_space`。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67461120 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）：
+  - `XHG_AUTO_USER`：u_a/u_b/u_c/u_d 全部 exit=0，u_c 写 test.txt、u_d 读回（内核 PML4 下解引用用户缓冲）。
+  - `XHG_AUTO_FAULT`：u_e 读 supervisor 页触发 vector=14 error=5，exit=270（0x100+14），同轮 u_a 正常 exit=0。
+  - `XHG_AUTO_TEST`：spin worker ticks=77、preempt_switches=7、exit=0。
+  - `XHG_AUTO_DISK`：ATA 0x496 探测、DISK_READ_OK。
+  - `XHG_AUTO_DISK_USER`：u_f 写 persist.txt 并读回 `XHG disk persist OK`；二次启动 `DISK_USER_PERSIST_OK`。
+  - `XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK。
+  - 默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 内核 PML4 高半条目按进程切换的显式清理：当前 attach 为覆盖式拷贝，每次 syscall 入口重挂当前进程，单进程同步路径已验证；多进程并发 syscall 的条目回收留待后续。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理。
+
 ## V1.8 — 2026-12-20
 
 ### 用户态/内核态页表隔离：用户 PML4 内低内存 supervisor-only，trap 不切 CR3

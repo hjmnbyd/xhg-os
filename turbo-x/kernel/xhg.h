@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 8
-#define XHG_VERSION_STRING "XHG Turbo X V1.8"
+#define XHG_VERSION_MINOR 9
+#define XHG_VERSION_STRING "XHG Turbo X V1.9"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -114,6 +114,9 @@ i32  vm_map_user_in(u64 pml4_phys, u64 virt, u64 phys, u64 pages, u64 flags);
 /* V1.8: kernel PML4 physical address, used as the restore target for the
  * kernel-task path when a tick fires outside a user process. */
 u64  vm_kernel_pml4_phys(void);
+/* V1.9: copy a user process's high-half PML4 entries into the kernel PML4 so
+ * the handler running in kernel PML4 can dereference user buffers. */
+void vm_attach_user_space(u64 user_pml4_phys);
 
 /* V1.8: trap-entry CR3 restore target (set by the C handler, consumed by the
  * stub epilogue and xhg_iretq_frame). */

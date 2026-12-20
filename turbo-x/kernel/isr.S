@@ -28,6 +28,17 @@
     pop %rax
 .endm
 
+/* V1.9: on trap entry switch CR3 to the real kernel PML4 so the C handler runs
+ * in the kernel address space; the epilogue restores the target user PML4.
+ * The stub code and kernel stack live in low memory, identity-mapped in the
+ * kernel PML4, so execution continues after the load. */
+.macro XHG_ENTRY_KERNEL_CR3
+    push %rax
+    mov $pml4, %rax
+    mov %rax, %cr3
+    pop %rax
+.endm
+
 .macro ISR_NOERR vec
 .globl isr_\vec
 isr_\vec:
@@ -84,6 +95,7 @@ xhg_isr_common:
     push %rax
 
     mov %rsp, %rdi
+    XHG_ENTRY_KERNEL_CR3
     call xhg_exception_handler
 
     /* V1.4: a contained ring-3 fault returns the next user process frame;
@@ -141,6 +153,7 @@ xhg_irq_common:
     push %rax
 
     mov %rsp, %rdi
+    XHG_ENTRY_KERNEL_CR3
     call irq_tick_handler
 
     test %rax, %rax
@@ -195,6 +208,7 @@ xhg_syscall_common:
     push %rax
 
     mov %rsp, %rdi
+    XHG_ENTRY_KERNEL_CR3
     call xhg_syscall_entry
 
     /* xhg_syscall_entry returns the next frame pointer in rax (0 = stay).
