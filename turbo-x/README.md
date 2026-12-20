@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V1.6 — 磁盘 MFS 删除与空间回收（unlink 后扇区可复用）**
+**版本：V1.8 — 用户 PML4 内低内存 supervisor-only，trap 不切 CR3**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.6 给磁盘 MFS 补上 unlink：删除文件时清目录项并把扇区还回空闲位图，后续写入复用被释放的扇区；原生 `UNLINK` 系统调用（13）接入 VFS。新增 `XHG_AUTO_DISK_UNLINK` / `XHG_AUTO_DISK_UNLINK_VERIFY` 测试镜像。此前 V1.5 新增 ATA PIO 驱动和磁盘版 MFS：文件写到第二块 IDE 磁盘的扇区上，第二次启动挂载同一磁盘即可读回，不再只存在于内存；V1.4 把 ring-3 异常与内核故障分开处理（用户越界访问被杀死、内核继续调度），V1.3 补齐 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.8 做用户态/内核态页表隔离：用户 PML4 把 0..128 MB 低内存（内核镜像、IDT/GDT/TSS、VGA、内核栈、进程表）映射为 supervisor-only（U/S=0），ring-3 读写这些地址直接触发 #PF；trap 全程留在用户 PML4，出口由 stub 按目标进程 PML4 条件式恢复 CR3。此前 V1.7 把磁盘 MFS 接入 VFS，用户程序经 OPEN/FWRITE/READ 写盘重启后仍在；V1.6 给磁盘 MFS 补上 unlink 与扇区复用；V1.5 新增 ATA PIO 驱动和磁盘版 MFS；V1.4 把 ring-3 异常与内核故障分开处理（用户越界访问被杀死、内核继续调度），V1.3 补齐 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
 
 ## 设计边界
 
