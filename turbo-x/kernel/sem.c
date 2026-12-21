@@ -65,6 +65,20 @@ i32 sem_count(u32 id)
     return (i32)sem_tab[id].count;
 }
 
+/* SEM_DESTROY(id): wake every waiter blocked on this semaphore with
+ * XHG_EDESTROY, then reset the slot so a later SEM_INIT starts fresh.
+ * Returns XHG_OK. Destroying an uninitialized sem is a no-op reset. */
+i32 sem_destroy(u32 id)
+{
+    if (id >= XHG_SEM_MAX)
+        return XHG_EINVAL;
+    /* Wake all waiters on the semaphore channel with the destroy code. */
+    uproc_wake_code(SEM_CHAN_BASE + id, 0, XHG_EDESTROY);
+    sem_tab[id].count = 0;
+    sem_tab[id].initialized = 0;
+    return XHG_OK;
+}
+
 /* SEM_WAIT(id, timeout): consume a token if available (returns 0, no block);
  * otherwise block on the semaphore channel and return the next frame pointer
  * for the scheduler to switch to. Timeout ticks (0 = infinite); expiry resumes

@@ -1,5 +1,41 @@
 # XHG Turbo X 更新记录
 
+## V1.14 — 2026-12-22
+
+### 信号量销毁 SEM_DESTROY、多轮超时重等压测
+
+V1.13 遗留的「信号量销毁」与「超时后多轮重等」本版补齐。新增 SEM_DESTROY 调用，销毁时唤醒该信号量通道上的全部等待者并以 XHG_EDESTROY(-10) 恢复，随后把槽位计数清零、标记未初始化，后续 SEM_INIT 可重新使用。
+
+- **`kernel/sem.c`**：新增 `sem_destroy(id)`，先 `uproc_wake_code(SEM_CHAN_BASE+id, 0, XHG_EDESTROY)` 唤醒全部等待者，再 `count=0 / initialized=0`；销毁未初始化信号量为无操作重置。
+- **`kernel/uproc.c`**：新增 `uproc_wake_code(channel, count, code)`，按 FIFO 唤醒并把每个被唤醒者的 `frame[0]` 设为自定义恢复码（原 `uproc_wake` 改为传 0 的包装）；`count=0` 表示唤醒全部。
+- **`kernel/syscall.c`**：新增 `XHG_SYS_SEM_DESTROY=18`，内核任务路径返回 `XHG_ENOSYS`。
+- **`kernel/xhg.h`**：版本升到 V1.14，新增 `XHG_EDESTROY=-10`、`XHG_SYS_SEM_DESTROY=18`，`XHG_SYS_NR_MAX` 扩到 18，声明 `uproc_wake_code`、`sem_destroy`、`shell_sem3_test`。
+- **`kernel/shell.c` / `kernel/main.c`**：新增 `XHG_AUTO_SEM3` 测试分支 `shell_sem3_test()`，创建 u_ac..u_ag 共 5 个进程。
+- **`user/u_ac.S`**：SEM_INIT(0,0) 后无限 SEM_WAIT(0,0)，被销毁唤醒后 rax=-10，打印 `AC: DESTROYED`，exit 0。
+- **`user/u_ad.S`**：自旋到 tick 30 后 SEM_DESTROY(0)，打印 `AD: DESTROY`，exit 0。
+- **`user/u_ae.S`**：三轮 SEM_WAIT(1,10) 各得 -9 超时后重试，第三轮后无限等待，被 u_af 的 POST 唤醒得 0，打印 `AE: RETRY3_OK`，exit 0。
+- **`user/u_af.S`**：自旋到 tick 40 后 SEM_POST(1) 唤醒 u_ae（POST 返回唤醒数 1 也算成功，仅负数为失败），打印 `AF: POST`，exit 0。
+- **`user/u_ag.S`**：SEM_INIT(2,5) 后 SEM_DESTROY(2)，再 SEM_COUNT(2) 必须为 0，打印 `AG: RESET_OK`，exit 0。
+- **`build.sh`**：新增 `XHG_AUTO_SEM3` 分支（`floppy_sem3.img`），仅嵌入 u_ac..u_ag。
+- **`kernel/user.c`**：AUTO 模式空桩条件加入 `XHG_AUTO_SEM3`，避免未嵌入的 u_a..u_d 符号链接失败。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67870720 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）全量回归：
+  - `XHG_AUTO_SEM3`：AG: RESET_OK、AD: DESTROY、AC: DESTROYED、AF: POST、AE: RETRY3_OK，五进程全部 exit=0。
+  - `XHG_AUTO_SEM2`：AA: POST2、AB: STORED2、Z: RETRY_OK，七进程 exit=0；`XHG_AUTO_SEM`：Q: GOT2、S: POST、R: WOKEN、T: TIMEOUT_OK，六进程 exit=0。
+  - `XHG_AUTO_WAIT2`：M: WAKE_ALL、J: FIRST、K: SECOND、I: TIMEOUT_OK，六进程 exit=0；`XHG_AUTO_WAIT`：G/H 唤醒退出 exit=0。
+  - `XHG_AUTO_FAULT`：u_e vector=14 error=5 exit=270，u_a exit=0；`XHG_AUTO_TEST`：preempt_switches=7。
+  - `XHG_AUTO_DISK`：DISK_READ_OK；`XHG_AUTO_DISK_USER`：persist OK；`XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK。
+  - 默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 信号量跨通道公平性、销毁后再初始化的并发竞态、SEM_DESTROY 与超时同时发生的边界。
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理。
+
 ## V1.13 — 2026-12-21
 
 ### 信号量多令牌并发、超时后重等、存储令牌累积与 POST 计数上限

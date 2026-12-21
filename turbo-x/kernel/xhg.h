@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 13
-#define XHG_VERSION_STRING "XHG Turbo X V1.13"
+#define XHG_VERSION_MINOR 14
+#define XHG_VERSION_STRING "XHG Turbo X V1.14"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -27,7 +27,8 @@ typedef enum {
     XHG_ENOMEM = -6,
     XHG_ENOENT = -7,
     XHG_EIO    = -8,
-    XHG_ETIMEDOUT = -9
+    XHG_ETIMEDOUT = -9,
+    XHG_EDESTROY = -10
 } xhg_err_t;
 
 /* Native XHG64 call numbers. These are not Linux call numbers. */
@@ -48,7 +49,8 @@ typedef enum {
 #define XHG_SYS_SEM_WAIT 15
 #define XHG_SYS_SEM_POST 16
 #define XHG_SYS_SEM_COUNT 17
-#define XHG_SYS_NR_MAX  XHG_SYS_SEM_COUNT
+#define XHG_SYS_SEM_DESTROY 18
+#define XHG_SYS_NR_MAX  XHG_SYS_SEM_DESTROY
 
 /* open() flags (native XHG64, not Linux). */
 #define XHG_O_RDONLY  0x00
@@ -231,6 +233,8 @@ u64  uproc_yield(struct xhg_frame *frame);
  * count waiters in FIFO order. */
 u64  uproc_wait(struct xhg_frame *frame, u64 channel, u64 timeout);
 i32  uproc_wake(u64 channel, u64 count);
+/* V1.14: wake waiters with a custom resume code (used by SEM_DESTROY). */
+i32  uproc_wake_code(u64 channel, u64 count, i64 code);
 /* V1.11: expire timed-out blocked waiters on every tick. */
 void uproc_tick(void);
 i32  uproc_current_pid(void);
@@ -249,6 +253,8 @@ i32  sem_post(u32 id);
 u64  sem_wait(struct xhg_frame *frame, u32 id, u64 timeout);
 /* V1.13: return the current token count of semaphore id (0 if uninitialized). */
 i32  sem_count(u32 id);
+/* V1.14: destroy semaphore id, wake all waiters with XHG_EDESTROY and reset. */
+i32  sem_destroy(u32 id);
 
 /* switch.S: load a saved frame and iretq (used to enter the first user task). */
 void xhg_iretq_frame(u64 frame_ptr);
@@ -267,6 +273,8 @@ void shell_wait2_test(void);
 void shell_sem_test(void);
 /* V1.13: multi-token concurrency, timeout retry and token cap regression. */
 void shell_sem2_test(void);
+/* V1.14: SEM_DESTROY wake + multi-round timeout retry regression. */
+void shell_sem3_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

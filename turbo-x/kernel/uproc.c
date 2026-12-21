@@ -278,6 +278,13 @@ u64 uproc_wait(struct xhg_frame *frame, u64 channel, u64 timeout)
  * waiter's saved frame gets rax=0 (success). Returns number woken. */
 i32 uproc_wake(u64 channel, u64 count)
 {
+    return uproc_wake_code(channel, count, 0);
+}
+
+/* V1.14: same FIFO wake, but resume each waiter with a custom rax code
+ * (used by SEM_DESTROY to report XHG_EDESTROY instead of success). */
+i32 uproc_wake_code(u64 channel, u64 count, i64 code)
+{
     /* Collect matching waiters, then wake in FIFO order by wait_seq. */
     i32 idx[UPROC_MAX];
     i32 n = 0;
@@ -304,7 +311,7 @@ i32 uproc_wake(u64 channel, u64 count)
         up[i].wait_channel = 0;
         up[i].wait_seq = 0;
         up[i].wait_deadline = 0;
-        up[i].frame[0] = 0; /* rax = success on resume */
+        up[i].frame[0] = (u64)code; /* rax = resume code */
         woken++;
     }
     return woken;

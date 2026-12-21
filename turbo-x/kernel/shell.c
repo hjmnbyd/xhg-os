@@ -701,6 +701,57 @@ void shell_sem2_test(void)
 }
 #endif
 
+/* V1.14: SEM_DESTROY wake + multi-round timeout retry regression.
+ * u_ac blocks on sem0; u_ad spins to tick 30 then SEM_DESTROY(0), u_ac
+ * resumes with XHG_EDESTROY (-10) and exits 0. u_ae does three 10-tick
+ * timeout rounds on sem1, then blocks infinite; u_af posts sem1 at tick 40
+ * and u_ae resumes with rax=0. u_ag inits sem2 with 5 tokens, destroys it,
+ * and SEM_COUNT(2) must read 0. Only compiled into XHG_AUTO_SEM3 image. */
+#ifdef XHG_AUTO_SEM3
+extern const u8 _binary_u_ac_elf_start[];
+extern const u8 _binary_u_ac_elf_end[];
+extern const u8 _binary_u_ad_elf_start[];
+extern const u8 _binary_u_ad_elf_end[];
+extern const u8 _binary_u_ae_elf_start[];
+extern const u8 _binary_u_ae_elf_end[];
+extern const u8 _binary_u_af_elf_start[];
+extern const u8 _binary_u_af_elf_end[];
+extern const u8 _binary_u_ag_elf_start[];
+extern const u8 _binary_u_ag_elf_end[];
+
+void shell_sem3_test(void)
+{
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[5] = {
+        { "u_ac", _binary_u_ac_elf_start, _binary_u_ac_elf_end },
+        { "u_ad", _binary_u_ad_elf_start, _binary_u_ad_elf_end },
+        { "u_ae", _binary_u_ae_elf_start, _binary_u_ae_elf_end },
+        { "u_af", _binary_u_af_elf_start, _binary_u_af_elf_end },
+        { "u_ag", _binary_u_ag_elf_start, _binary_u_ag_elf_end },
+    };
+    for (int k = 0; k < 5; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[sem3-test] create failed: ");
+            console_puts(procs[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[sem3-test] launched u_ac..u_ag\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[sem3-test] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

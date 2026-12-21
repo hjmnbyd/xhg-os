@@ -65,6 +65,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_SEM2)
     /* V1.13: multi-token concurrency, timeout retry and token cap regression. */
     shell_sem2_test();
+#elif defined(XHG_AUTO_SEM3)
+    /* V1.14: SEM_DESTROY wake + multi-round timeout retry regression. */
+    shell_sem3_test();
 #else
     shell_run_line("help");
 #endif
