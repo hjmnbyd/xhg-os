@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 12
-#define XHG_VERSION_STRING "XHG Turbo X V1.12"
+#define XHG_VERSION_MINOR 13
+#define XHG_VERSION_STRING "XHG Turbo X V1.13"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -47,7 +47,8 @@ typedef enum {
 #define XHG_SYS_SEM_INIT 14
 #define XHG_SYS_SEM_WAIT 15
 #define XHG_SYS_SEM_POST 16
-#define XHG_SYS_NR_MAX  XHG_SYS_SEM_POST
+#define XHG_SYS_SEM_COUNT 17
+#define XHG_SYS_NR_MAX  XHG_SYS_SEM_COUNT
 
 /* open() flags (native XHG64, not Linux). */
 #define XHG_O_RDONLY  0x00
@@ -246,6 +247,8 @@ void uproc_dump_codes(void);
 i32  sem_init(u32 id, u32 initial);
 i32  sem_post(u32 id);
 u64  sem_wait(struct xhg_frame *frame, u32 id, u64 timeout);
+/* V1.13: return the current token count of semaphore id (0 if uninitialized). */
+i32  sem_count(u32 id);
 
 /* switch.S: load a saved frame and iretq (used to enter the first user task). */
 void xhg_iretq_frame(u64 frame_ptr);
@@ -262,6 +265,8 @@ void shell_wait_test(void);
 void shell_wait2_test(void);
 /* V1.12: counting semaphore regression, only compiled with -DXHG_AUTO_SEM. */
 void shell_sem_test(void);
+/* V1.13: multi-token concurrency, timeout retry and token cap regression. */
+void shell_sem2_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

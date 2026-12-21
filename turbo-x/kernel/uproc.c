@@ -12,7 +12,7 @@
  */
 #include "xhg.h"
 
-#define UPROC_MAX        6
+#define UPROC_MAX        8
 #define UPROC_STACK_PAGES 1
 #define UPROC_STACK_VADDR 0x700000100000ULL
 #define UPROC_QUANTUM    10
@@ -103,8 +103,12 @@ i32 uproc_create(const char *name, const void *image, u64 size)
             return XHG_ENOMEM;
 
         u64 entry = elf_load_user_in(pml4, image, size);
-        if (entry == 0 || entry > 0x00007FFFFFFFFFFFULL)
+        if (entry == 0 || entry > 0x00007FFFFFFFFFFFULL) {
+            console_puts("[uproc] elf entry bad: ");
+            console_puts(name);
+            console_puts("\n");
             return XHG_EFAULT;
+        }
 
         u64 sp = vm_alloc_phys(UPROC_STACK_PAGES);
         if (!sp)

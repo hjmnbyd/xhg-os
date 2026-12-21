@@ -6,16 +6,6 @@
  */
 #include "xhg.h"
 
-/* Embedded user ELF blobs produced by objcopy in build.sh. */
-extern const u8 _binary_u_a_elf_start[];
-extern const u8 _binary_u_a_elf_end[];
-extern const u8 _binary_u_b_elf_start[];
-extern const u8 _binary_u_b_elf_end[];
-extern const u8 _binary_u_c_elf_start[];
-extern const u8 _binary_u_c_elf_end[];
-extern const u8 _binary_u_d_elf_start[];
-extern const u8 _binary_u_d_elf_end[];
-
 /* Called from the int 0x80 stub after the last user process exits. */
 void user_exit_halt(void)
 {
@@ -44,6 +34,25 @@ void user_exit_halt(void)
     for (;;)
         asm volatile("hlt");
 }
+
+/* In AUTO test modes that run their own harness, user_launch is a stub so the
+ * unused u_a..u_d blobs need not be embedded (keeps kernel.bin under 64KB). */
+#if defined(XHG_AUTO_TEST) || defined(XHG_AUTO_FAULT) || defined(XHG_AUTO_DISK) || \
+    defined(XHG_AUTO_DISK_VERIFY) || defined(XHG_AUTO_DISK_UNLINK) || \
+    defined(XHG_AUTO_DISK_UNLINK_VERIFY) || defined(XHG_AUTO_DISK_USER) || \
+    defined(XHG_AUTO_DISK_USER_VERIFY) || defined(XHG_AUTO_WAIT) || \
+    defined(XHG_AUTO_WAIT2) || defined(XHG_AUTO_SEM) || defined(XHG_AUTO_SEM2)
+void user_launch(void) { /* AUTO harness owns launch */ }
+#else
+/* Embedded user ELF blobs produced by objcopy in build.sh. */
+extern const u8 _binary_u_a_elf_start[];
+extern const u8 _binary_u_a_elf_end[];
+extern const u8 _binary_u_b_elf_start[];
+extern const u8 _binary_u_b_elf_end[];
+extern const u8 _binary_u_c_elf_start[];
+extern const u8 _binary_u_c_elf_end[];
+extern const u8 _binary_u_d_elf_start[];
+extern const u8 _binary_u_d_elf_end[];
 
 void user_launch(void)
 {
@@ -98,3 +107,4 @@ void user_launch(void)
     }
     xhg_iretq_frame(frame);
 }
+#endif /* AUTO stub */

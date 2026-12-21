@@ -47,8 +47,26 @@ elif [ "${XHG_AUTO_WAIT2:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_SEM:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_SEM"
     IMG_NAME="floppy_sem.img"
+elif [ "${XHG_AUTO_SEM2:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_SEM2"
+    IMG_NAME="floppy_sem2.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
+
+# V1.13: only embed the user programs the active test mode actually needs,
+# so kernel.bin stays within the boot sector's 64KB read window.
+PROGS="u_a u_b u_c u_d u_e u_f u_g u_h u_i u_j u_k u_l u_m u_n u_o u_p u_q u_r u_s u_t u_v u_w u_x u_y u_z u_aa u_ab"
+if [ "${XHG_AUTO_SEM2:-0}" = "1" ]; then
+    PROGS="u_v u_w u_x u_y u_z u_aa u_ab"
+elif [ "${XHG_AUTO_SEM:-0}" = "1" ]; then
+    PROGS="u_o u_p u_q u_r u_s u_t"
+elif [ "${XHG_AUTO_WAIT2:-0}" = "1" ]; then
+    PROGS="u_i u_j u_k u_l u_m u_n"
+elif [ "${XHG_AUTO_WAIT:-0}" = "1" ]; then
+    PROGS="u_g u_h"
+elif [ "${XHG_AUTO_FAULT:-0}" = "1" ]; then
+    PROGS="u_e u_a"
+fi
 
 mkdir -p build
 rm -f build/*.o build/*.elf build/*.bin build/*.img
@@ -71,7 +89,7 @@ done
 
 echo "[4b/6] Building embedded ring-3 user programs..."
 mkdir -p build/user
-for u in u_a u_b u_c u_d u_e u_f u_g u_h u_i u_j u_k u_l u_m u_n u_o u_p u_q u_r u_s u_t; do
+for u in $PROGS; do
     "$CC" $CFLAGS -c user/$u.S -o build/user/$u.o
     # V1.3: single-segment user linker script (one PT_LOAD, no extra ELF-header
     # segment at 0x6ffffffff000).

@@ -13,6 +13,8 @@
 
 #define XHG_SEM_MAX    8
 #define SEM_CHAN_BASE  100
+/* V1.13: cap stored tokens so a runaway POST loop cannot overflow the count. */
+#define SEM_MAX_TOKENS 1024
 
 struct xhg_sem {
     u32 count;
@@ -46,8 +48,21 @@ i32 sem_post(u32 id)
     i32 woken = uproc_wake(SEM_CHAN_BASE + id, 1);
     if (woken > 0)
         return woken;
+    /* V1.13: bound stored tokens; a full semaphore rejects further POSTs. */
+    if (sem_tab[id].count >= SEM_MAX_TOKENS)
+        return XHG_ERANGE;
     sem_tab[id].count++;
     return XHG_OK;
+}
+
+/* SEM_COUNT(id): return the current token count (0 for an uninitialized sem). */
+i32 sem_count(u32 id)
+{
+    if (id >= XHG_SEM_MAX)
+        return XHG_EINVAL;
+    if (!sem_tab[id].initialized)
+        return 0;
+    return (i32)sem_tab[id].count;
 }
 
 /* SEM_WAIT(id, timeout): consume a token if available (returns 0, no block);

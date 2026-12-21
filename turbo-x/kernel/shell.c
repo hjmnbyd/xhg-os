@@ -634,6 +634,73 @@ void shell_sem_test(void)
 }
 #endif
 
+/* V1.13: multi-token concurrency, timeout retry and token cap regression.
+ * u_v SEM_INIT(0,3); u_w/u_x/u_y each consume one token immediately; u_z
+ * waits sem0 with a 30-tick timeout, gets -9, retries and is woken by u_aa's
+ * POST; u_aa spins to tick 40, POSTs sem0, stores two tokens on sem1, then
+ * fills sem2 to the 1024 cap and expects ERANGE; u_ab reads sem1 count=2 and
+ * consumes both stored tokens. Only compiled into XHG_AUTO_SEM2 image. */
+#ifdef XHG_AUTO_SEM2
+extern const u8 _binary_u_v_elf_start[];
+extern const u8 _binary_u_v_elf_end[];
+extern const u8 _binary_u_w_elf_start[];
+extern const u8 _binary_u_w_elf_end[];
+extern const u8 _binary_u_x_elf_start[];
+extern const u8 _binary_u_x_elf_end[];
+extern const u8 _binary_u_y_elf_start[];
+extern const u8 _binary_u_y_elf_end[];
+extern const u8 _binary_u_z_elf_start[];
+extern const u8 _binary_u_z_elf_end[];
+extern const u8 _binary_u_aa_elf_start[];
+extern const u8 _binary_u_aa_elf_end[];
+extern const u8 _binary_u_ab_elf_start[];
+extern const u8 _binary_u_ab_elf_end[];
+
+void shell_sem2_test(void)
+{
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[7] = {
+        { "u_v",  _binary_u_v_elf_start,  _binary_u_v_elf_end },
+        { "u_w",  _binary_u_w_elf_start,  _binary_u_w_elf_end },
+        { "u_x",  _binary_u_x_elf_start,  _binary_u_x_elf_end },
+        { "u_y",  _binary_u_y_elf_start,  _binary_u_y_elf_end },
+        { "u_z",  _binary_u_z_elf_start,  _binary_u_z_elf_end },
+        { "u_aa", _binary_u_aa_elf_start, _binary_u_aa_elf_end },
+        { "u_ab", _binary_u_ab_elf_start, _binary_u_ab_elf_end },
+    };
+    for (int k = 0; k < 7; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[sem2-test] create failed: ");
+            console_puts(procs[k].name);
+            console_puts(" rc=");
+            {
+                char buf[12];
+                int n = 0;
+                i32 v = pid;
+                if (v < 0) { console_putc('-'); v = -v; }
+                if (v == 0) buf[n++] = '0';
+                while (v > 0) { buf[n++] = '0' + (v % 10); v /= 10; }
+                while (n > 0) console_putc(buf[--n]);
+            }
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[sem2-test] launched u_v..u_ab\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[sem2-test] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

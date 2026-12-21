@@ -1,5 +1,41 @@
 # XHG Turbo X 更新记录
 
+## V1.13 — 2026-12-21
+
+### 信号量多令牌并发、超时后重等、存储令牌累积与 POST 计数上限
+
+V1.12 的计数信号量只验证了「单令牌消费 + 超时」。本版补齐多令牌并发、超时后重新等待、存储令牌累积和 POST 上限，并新增 SEM_COUNT 查询调用。
+
+- **`kernel/sem.c`**：新增 `SEM_MAX_TOKENS=1024`，`sem_post` 在令牌数已满时返回 `XHG_ERANGE(-5)`，防止失控 POST 无限累加；新增 `sem_count(id)` 返回当前令牌数（未初始化返回 0）。
+- **`kernel/syscall.c`**：新增 `XHG_SYS_SEM_COUNT=17`，内核任务路径返回 `XHG_ENOSYS`。
+- **`kernel/xhg.h`**：版本升到 V1.13，`XHG_SYS_NR_MAX` 扩到 17，声明 `sem_count` 与 `shell_sem2_test`。
+- **`kernel/shell.c` / `kernel/main.c`**：新增 `XHG_AUTO_SEM2` 测试分支 `shell_sem2_test()`，创建 u_v..u_ab 共 7 个进程。
+- **`user/u_v.S`**：SEM_INIT(0,3) 打印 `V: INIT3`；**`u_w.S`/`u_x.S`/`u_y.S`**：各 SEM_WAIT(0,0) 立即消费一个令牌，打印 `GOT1/GOT2/GOT3`。
+- **`user/u_z.S`**：SEM_WAIT(0,30) 超时得 -9 后重试 SEM_WAIT(0,0)，被 u_aa 的 POST 唤醒，打印 `Z: RETRY_OK`。
+- **`user/u_aa.S`**：自旋到 tick 40 后 POST(0) 唤醒 u_z；再向 sem1 存两个令牌；随后向 sem2 连续 POST 到 1024 上限，第 1025 次返回 `XHG_ERANGE`，打印 `AA: POST2`。
+- **`user/u_ab.S`**：轮询 SEM_COUNT(1) 直到等于 2（带 tick 超时），再两次 SEM_WAIT(1,0) 消费，打印 `AB: STORED2`。
+- **`kernel/vm.c`**：每进程页表池 `user_table_pool2` 32→128、用户物理页 64→128，容纳 7 进程。
+- **`kernel/uproc.c`**：`UPROC_MAX` 6→8。
+- **`build.sh`**：按测试模式只嵌入该模式实际用到的用户程序（SEM2 仅 u_v..u_ab），使 kernel.bin 落在引导扇区 64KB 读窗口内；WAIT/FAULT/SEM/WAIT2 各自只嵌入所需程序。
+- **`kernel/user.c`**：AUTO 测试模式下 `user_launch` 改为空桩，避免未嵌入的 u_a..u_d 符号链接失败。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67887104 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）全量回归：
+  - `XHG_AUTO_SEM2`：V: INIT3、W/X/Y GOT1/2/3、AA: POST2、AB: STORED2、Z: RETRY_OK，七进程全部 exit=0。
+  - `XHG_AUTO_SEM`：O: INIT2、P/Q GOT1/2、R: WOKEN、T: TIMEOUT_OK，六进程 exit=0。
+  - `XHG_AUTO_WAIT2`：I: TIMEOUT_OK、J/K/L/M/N 全部 exit=0；`XHG_AUTO_WAIT`：G/H 唤醒退出 exit=0。
+  - `XHG_AUTO_FAULT`：u_e vector=14 error=5 exit=270，u_a exit=0；`XHG_AUTO_TEST`：preempt_switches=7。
+  - `XHG_AUTO_DISK`：DISK_READ_OK；`XHG_AUTO_DISK_USER`：persist OK；`XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK。
+  - 默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 信号量跨通道公平性、超时后多轮重等的压测、信号量销毁（SEM_DESTROY）。
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理。
+
 ## V1.12 — 2026-12-21
 
 ### 计数信号量：SEM_INIT(14)/SEM_WAIT(15)/SEM_POST(16)

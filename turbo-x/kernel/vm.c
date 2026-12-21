@@ -19,23 +19,24 @@ static u64 pd[512]  __attribute__((aligned(4096)));
 static u64 pt_kern[512] __attribute__((aligned(4096)));
 
 /* V1.1: per-process PML4 pools and per-space page-table pool. V1.11: raised
- * from 4 to 8 to fit the 6-process FIFO/timeout regression. */
+ * from 4 to 8 to fit the 6-process FIFO/timeout regression. V1.13: raised
+ * table pool 32->128 and phys pages 64->128 to fit the 7-process SEM2 test. */
 #define USER_PML4_POOL 8
 static u64 user_pml4_pool[USER_PML4_POOL][512] __attribute__((aligned(4096)));
 static u32 user_pml4_used;
-static u64 user_table_pool2[32][512] __attribute__((aligned(4096)));
+static u64 user_table_pool2[128][512] __attribute__((aligned(4096)));
 static u32 user_table2_used;
 
 /* V1.0: physical page bump allocator for user segments. The region 0x1000000
  * (16 MB) is identity-mapped and free; the kernel can copy into it directly. */
 #define USER_PHYS_BASE  0x1000000ULL
-#define USER_PHYS_PAGES 64
+#define USER_PHYS_PAGES 128
 static u64 user_phys_next;
 
 /* V1.1: page-table allocator for per-process user address spaces. */
 static u64 *alloc_table2(void)
 {
-    if (user_table2_used >= 32)
+    if (user_table2_used >= 128)
         return 0;
     u64 *t = user_table_pool2[user_table2_used++];
     for (u32 i = 0; i < 512; i++)

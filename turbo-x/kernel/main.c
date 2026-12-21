@@ -62,6 +62,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_SEM)
     /* V1.12: counting semaphore regression (test image only). */
     shell_sem_test();
+#elif defined(XHG_AUTO_SEM2)
+    /* V1.13: multi-token concurrency, timeout retry and token cap regression. */
+    shell_sem2_test();
 #else
     shell_run_line("help");
 #endif

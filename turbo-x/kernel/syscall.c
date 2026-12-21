@@ -154,6 +154,12 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
             return (u64)sem_post((u32)a1);
         return (u64)XHG_ENOSYS;
 
+    case XHG_SYS_SEM_COUNT:
+        /* V1.13: query current token count. */
+        if (uproc_is_running())
+            return (u64)sem_count((u32)a1);
+        return (u64)XHG_ENOSYS;
+
     case XHG_SYS_OPEN: {
         /* V1.2: validate the user path pointer byte-by-byte and copy it into
          * a kernel buffer before touching the MFS. */
