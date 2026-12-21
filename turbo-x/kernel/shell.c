@@ -528,6 +528,59 @@ void shell_wait_test(void)
 }
 #endif
 
+/* V1.11: FIFO wake-one + timeout regression.
+ * u_i waits channel 8 with 40-tick timeout (expect ETIMEDOUT -9); u_j/u_k
+ * block on channel 9; u_l wakes count=1 (oldest u_j resumes first); u_m
+ * wakes all (u_k resumes); u_n spins on ticks to keep scheduling alive.
+ * Only compiled into the XHG_AUTO_WAIT2 test image. */
+#ifdef XHG_AUTO_WAIT2
+extern const u8 _binary_u_i_elf_start[];
+extern const u8 _binary_u_i_elf_end[];
+extern const u8 _binary_u_j_elf_start[];
+extern const u8 _binary_u_j_elf_end[];
+extern const u8 _binary_u_k_elf_start[];
+extern const u8 _binary_u_k_elf_end[];
+extern const u8 _binary_u_l_elf_start[];
+extern const u8 _binary_u_l_elf_end[];
+extern const u8 _binary_u_m_elf_start[];
+extern const u8 _binary_u_m_elf_end[];
+extern const u8 _binary_u_n_elf_start[];
+extern const u8 _binary_u_n_elf_end[];
+
+void shell_wait2_test(void)
+{
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[6] = {
+        { "u_i", _binary_u_i_elf_start, _binary_u_i_elf_end },
+        { "u_j", _binary_u_j_elf_start, _binary_u_j_elf_end },
+        { "u_k", _binary_u_k_elf_start, _binary_u_k_elf_end },
+        { "u_l", _binary_u_l_elf_start, _binary_u_l_elf_end },
+        { "u_m", _binary_u_m_elf_start, _binary_u_m_elf_end },
+        { "u_n", _binary_u_n_elf_start, _binary_u_n_elf_end },
+    };
+    for (int k = 0; k < 6; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[wait2-test] create failed: ");
+            console_puts(procs[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[wait2-test] launched u_i..u_n\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[wait2-test] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

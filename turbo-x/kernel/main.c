@@ -56,6 +56,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_WAIT)
     /* V1.10: ring-3 channel wait/wake regression (test image only). */
     shell_wait_test();
+#elif defined(XHG_AUTO_WAIT2)
+    /* V1.11: FIFO wake-one + timeout regression (test image only). */
+    shell_wait2_test();
 #else
     shell_run_line("help");
 #endif

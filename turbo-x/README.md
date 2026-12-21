@@ -1,8 +1,8 @@
 # XHG Turbo X
 
-**版本：V1.10 — ring-3 用户态通道阻塞等待/唤醒，WAIT(10)/WAKE(11) 真正阻塞用户进程**
+**版本：V1.11 — 通道等待 FIFO 唤醒与超时，WAIT(10) 支持 timeout，WAKE(11) 支持 wake-one**
 
-XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.10 让 ring-3 用户进程能在通道上阻塞等待：WAIT 保存 syscall 帧、置 BLOCKED 并切到下一个 READY 进程，WAKE 唤醒同通道所有 BLOCKED 进程，被唤醒者从 WAIT 返回点恢复；新增 u_g（等待者）/u_h（唤醒者）回归。V1.9 把 trap 入口切到真正的内核 PML4，C 处理函数运行在真实内核地址空间，syscall 入口把当前进程用户 PML4 高半条目拷进内核 PML4 以解引用用户缓冲，出口按目标进程 PML4 恢复 CR3。V1.8 做用户态/内核态页表隔离：用户 PML4 把 0..128 MB 低内存（内核镜像、IDT/GDT/TSS、VGA、内核栈、进程表）映射为 supervisor-only（U/S=0），ring-3 读写这些地址直接触发 #PF；trap 全程留在用户 PML4，出口由 stub 按目标进程 PML4 条件式恢复 CR3。此前 V1.7 把磁盘 MFS 接入 VFS，用户程序经 OPEN/FWRITE/READ 写盘重启后仍在；V1.6 给磁盘 MFS 补上 unlink 与扇区复用；V1.5 新增 ATA PIO 驱动和磁盘版 MFS；V1.4 把 ring-3 异常与内核故障分开处理（用户越界访问被杀死、内核继续调度），V1.3 补齐 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
+XHG Turbo X 是延续 XHG OS 主线的自研 64 位 x86-64 操作系统。V1.11 在 V1.10 通道阻塞基础上补上多等待者队列与超时：WAIT 第二参数为超时 tick 数（0 = 无限），超时以 XHG_ETIMEDOUT(-9) 恢复；WAKE 第二参数为唤醒数量（0 = 全部，>0 只唤醒 FIFO 队首），被唤醒者帧 rax 置 0；新增 u_i（超时）/u_j/u_k（FIFO 等待）/u_l（wake-one）/u_m（wake-all）/u_n（tick 伴跑）回归。V1.10 让 ring-3 用户进程能在通道上阻塞等待：WAIT 保存 syscall 帧、置 BLOCKED 并切到下一个 READY 进程，WAKE 唤醒同通道所有 BLOCKED 进程，被唤醒者从 WAIT 返回点恢复。V1.9 把 trap 入口切到真正的内核 PML4，C 处理函数运行在真实内核地址空间，syscall 入口把当前进程用户 PML4 高半条目拷进内核 PML4 以解引用用户缓冲，出口按目标进程 PML4 恢复 CR3。V1.8 做用户态/内核态页表隔离：用户 PML4 把 0..128 MB 低内存（内核镜像、IDT/GDT/TSS、VGA、内核栈、进程表）映射为 supervisor-only（U/S=0），ring-3 读写这些地址直接触发 #PF；trap 全程留在用户 PML4，出口由 stub 按目标进程 PML4 条件式恢复 CR3。此前 V1.7 把磁盘 MFS 接入 VFS，用户程序经 OPEN/FWRITE/READ 写盘重启后仍在；V1.6 给磁盘 MFS 补上 unlink 与扇区复用；V1.5 新增 ATA PIO 驱动和磁盘版 MFS；V1.4 把 ring-3 异常与内核故障分开处理（用户越界访问被杀死、内核继续调度），V1.3 补齐 spin tick 抢占回归并精简用户 ELF 单段链接脚本，V1.2 实现用户程序文件读写，V1.1 实现 ring-3 多任务与抢占式调度，V1.0 第一次让程序进入 ring 3。
 
 ## 设计边界
 
@@ -70,9 +70,10 @@ XHG_AUTO_DISK_VERIFY=1 ./build.sh # V1.5 磁盘持久化校验，出 floppy_disk
 XHG_AUTO_DISK_UNLINK=1 ./build.sh # V1.6 删除+扇区回收回归，出 floppy_unlink.img
 XHG_AUTO_DISK_UNLINK_VERIFY=1 ./build.sh # V1.6 删除持久化校验，出 floppy_unlink_verify.img
 XHG_AUTO_WAIT=1 ./build.sh  # V1.10 ring-3 通道等待/唤醒回归，出 floppy_wait.img
+XHG_AUTO_WAIT2=1 ./build.sh # V1.11 FIFO wake-one + 超时回归，出 floppy_wait2.img
 ```
 
-`XHG_AUTO_TEST` 启动后自动创建 spin 任务、跨多个 PIT 量子抢占，打印 `preempt_switches` 与退出码后停机；`XHG_AUTO_USER` 自动跑 u_a/u_b/u_c/u_d；`XHG_AUTO_FAULT` 跑 u_e（读内核页触发 #PF，被杀 exit=270）与 u_a（正常 exit=0），验证故障被 containment、系统继续调度；`XHG_AUTO_WAIT` 跑 u_g（WAIT 通道 7 阻塞）与 u_h（WAKE 通道 7），u_g 被唤醒后从 WAIT 返回点恢复，两者 exit=0。
+`XHG_AUTO_TEST` 启动后自动创建 spin 任务、跨多个 PIT 量子抢占，打印 `preempt_switches` 与退出码后停机；`XHG_AUTO_USER` 自动跑 u_a/u_b/u_c/u_d；`XHG_AUTO_FAULT` 跑 u_e（读内核页触发 #PF，被杀 exit=270）与 u_a（正常 exit=0），验证故障被 containment、系统继续调度；`XHG_AUTO_WAIT` 跑 u_g（WAIT 通道 7 阻塞）与 u_h（WAKE 通道 7），u_g 被唤醒后从 WAIT 返回点恢复，两者 exit=0。`XHG_AUTO_WAIT2` 跑 u_i（通道 8 等 40 tick 超时，期望 -9）、u_j/u_k（通道 9 等待）、u_l（WAKE 计数 1 只唤醒队首 u_j）、u_m（WAKE 计数 0 唤醒全部 u_k）、u_n（tick 伴跑），六个进程全部 exit=0。
 
 V1.5 磁盘 MFS 测试需要第二块 IDE 磁盘（如 `dd if=/dev/zero of=disk.img bs=1M count=4`），写盘轮用 `XHG_AUTO_DISK` 挂载并写 `disk.txt`，持久化轮用 `XHG_AUTO_DISK_VERIFY` 挂载同一磁盘读回：
 

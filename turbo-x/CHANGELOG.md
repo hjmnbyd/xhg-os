@@ -1,5 +1,39 @@
 # XHG Turbo X 更新记录
 
+## V1.11 — 2026-12-21
+
+### 通道等待 FIFO 唤醒与超时：WAIT(10) 支持 timeout，WAKE(11) 支持 wake-one
+
+V1.10 的 WAKE 一次唤醒同通道全部 BLOCKED 进程，WAIT 也没有超时。本版补上多等待者队列与超时：WAIT 第二参数为超时 tick 数（0 = 无限等待），超时后内核以 `XHG_ETIMEDOUT(-9)` 恢复等待者；WAKE 第二参数为唤醒数量（0 = 全部，>0 只唤醒 FIFO 队首的若干等待者），被唤醒者保存帧 rax 置 0。
+
+- **`kernel/uproc.c`**：进程结构新增 `wait_seq`（FIFO 到达序号）与 `wait_deadline`（超时截止 tick）；`uproc_wait(frame, channel, timeout)` 记录序号与截止时间；`uproc_wake(channel, count)` 先按 `wait_seq` 升序排序同通道等待者，再唤醒前 `count` 个（count=0 全唤醒），被唤醒者帧 rax=0；新增 `uproc_tick()`，每个 tick 把到期的 BLOCKED 等待者置 READY 并在保存帧写入 `XHG_ETIMEDOUT`。
+- **`kernel/syscall.c`**：WAIT 透传 a2 超时，WAKE 透传 a2 唤醒数量；内核任务路径不变。
+- **`kernel/proc.c`**：`irq_tick_handler` 在抢占前调用 `uproc_tick()`，超时等待者在 tick 上到期。
+- **`kernel/vm.c`**：`USER_PML4_POOL` 从 4 提到 8，容纳 6 进程回归。
+- **`kernel/xhg.h`**：版本升到 V1.11，新增 `XHG_ETIMEDOUT(-9)`，声明 `uproc_tick` 与 `shell_wait2_test`。
+- **`kernel/shell.c` / `kernel/main.c`**：新增 `XHG_AUTO_WAIT2` 测试分支 `shell_wait2_test()`，创建 u_i（超时）、u_j/u_k（同通道等待）、u_l（wake-one）、u_m（wake-all）、u_n（tick 伴跑）。
+- **`user/u_i.S`**：通道 8 等 40 tick，期望 rax=-9，打印 `I: TIMEOUT_OK`。
+- **`user/u_j.S` / `u_k.S`**：通道 9 无限等待；u_l wake-one 只唤醒 u_j，u_k 留到 u_m wake-all。
+- **`user/u_l.S`**：`WAKE(9, 1)` 只唤醒队首；**`user/u_m.S`**：`WAKE(9, 0)` 唤醒全部；**`user/u_n.S`**：读 tick 伴跑到 80。
+- **`build.sh`**：新增 `XHG_AUTO_WAIT2` 分支（`floppy_wait2.img`），用户程序编译循环加入 u_i..u_n。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67506176 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）：
+  - `XHG_AUTO_WAIT2`：u_l wake-one 后 u_j 先恢复（J: FIRST），u_k 仍阻塞直到 u_m wake-all（K: SECOND），u_i 超时返回 -9（I: TIMEOUT_OK），六个进程全部 exit=0。
+  - `XHG_AUTO_WAIT`：u_g 被 u_h 唤醒后 resumed，两者 exit=0。
+  - `XHG_AUTO_USER`：u_a~u_d 全部 exit=0，u_c 写 test.txt、u_d 读回 `XHG file write OK`。
+  - `XHG_AUTO_FAULT`：u_e vector=14 error=5 exit=270，u_a exit=0。
+  - `XHG_AUTO_TEST`：spin preempt_switches=7、exit=0。
+  - `XHG_AUTO_DISK`：DISK_READ_OK；`XHG_AUTO_DISK_USER` 写盘 persist OK，二次启动 DISK_USER_PERSIST_OK；`XHG_AUTO_DISK_UNLINK` A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK，二次启动 DISK_UNLINK_PERSIST_OK。
+
+### 尚未完成
+
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 等待队列的跨通道公平性、超时后重新等待与信号量计数。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理。
+
 ## V1.10 — 2026-12-21
 
 ### ring-3 用户态通道阻塞等待/唤醒：WAIT(10)/WAKE(11) 真正阻塞用户进程

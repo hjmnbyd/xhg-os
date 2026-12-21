@@ -35,11 +35,15 @@ struct uproc {
     u32  quantum;
     i32  exit_code;
     u64  wait_channel; /* V1.10: blocked wait channel, 0 = not waiting */
+    u64  wait_seq;     /* V1.11: FIFO arrival order on the channel */
+    u64  wait_deadline; /* V1.11: xhg_ticks deadline; 0 = infinite */
 };
 
 static struct uproc up[UPROC_MAX];
 static i32 up_current = -1;
 static u32 up_next_pid = 1;
+/* V1.11: monotonic FIFO sequence for waiters. */
+static u64 up_wait_seq = 0;
 
 /* V1.8: CR3 to restore before iretq. The trap path stays in the current user
  * PML4; the C handler records the target PML4 here and the stub restores it
@@ -66,6 +70,8 @@ void uproc_init(void)
         up[i].quantum = 0;
         up[i].exit_code = 0;
         up[i].wait_channel = 0;
+        up[i].wait_seq = 0;
+        up[i].wait_deadline = 0;
         xhg_strncpy(up[i].name, "uproc", sizeof(up[i].name));
         for (u32 r = 0; r < 22; r++)
             up[i].frame[r] = 0;
@@ -116,6 +122,8 @@ i32 uproc_create(const char *name, const void *image, u64 size)
         up[i].quantum = UPROC_QUANTUM;
         up[i].exit_code = 0;
         up[i].wait_channel = 0;
+        up[i].wait_seq = 0;
+        up[i].wait_deadline = 0;
 
         /* Build the initial ring-3 frame. */
         u64 *f = up[i].frame;
@@ -227,9 +235,10 @@ u64 uproc_yield(struct xhg_frame *frame)
 }
 
 /* V1.10: block the current user process on channel, save its syscall frame
- * and switch to the next READY process. Returns the next frame pointer, or 0
- * if no READY process exists (caller stays on the current process). */
-u64 uproc_wait(struct xhg_frame *frame, u64 channel)
+ * and switch to the next READY process. V1.11: timeout ticks (0 = infinite)
+ * and FIFO arrival sequence. Returns the next frame pointer, or 0 if no READY
+ * process exists (caller stays on the current process). */
+u64 uproc_wait(struct xhg_frame *frame, u64 channel, u64 timeout)
 {
     if (up_current < 0)
         return 0;
@@ -239,6 +248,8 @@ u64 uproc_wait(struct xhg_frame *frame, u64 channel)
         up[up_current].frame[r] = ((u64 *)frame)[r];
     up[up_current].state = UPROC_BLOCKED;
     up[up_current].wait_channel = channel;
+    up[up_current].wait_seq = ++up_wait_seq;
+    up[up_current].wait_deadline = timeout ? xhg_ticks + timeout : 0;
 
     i32 next = uproc_pick_next();
     if (next < 0) {
@@ -246,6 +257,8 @@ u64 uproc_wait(struct xhg_frame *frame, u64 channel)
          * waker; this avoids a deadlock halt in the fallback path). */
         up[up_current].state = UPROC_RUNNING;
         up[up_current].wait_channel = 0;
+        up[up_current].wait_seq = 0;
+        up[up_current].wait_deadline = 0;
         xhg_return_cr3 = up[up_current].pml4;
         return 0;
     }
@@ -256,18 +269,59 @@ u64 uproc_wait(struct xhg_frame *frame, u64 channel)
     return (u64)up[next].frame;
 }
 
-/* V1.10: wake every BLOCKED process waiting on channel. Returns count. */
-i32 uproc_wake(u64 channel)
+/* V1.10: wake BLOCKED processes waiting on channel. V1.11: count=0 wakes all;
+ * count>0 wakes the oldest count waiters in FIFO arrival order. Each woken
+ * waiter's saved frame gets rax=0 (success). Returns number woken. */
+i32 uproc_wake(u64 channel, u64 count)
 {
+    /* Collect matching waiters, then wake in FIFO order by wait_seq. */
+    i32 idx[UPROC_MAX];
     i32 n = 0;
     for (u32 i = 0; i < UPROC_MAX; i++) {
-        if (up[i].state == UPROC_BLOCKED && up[i].wait_channel == channel) {
+        if (up[i].state == UPROC_BLOCKED && up[i].wait_channel == channel)
+            idx[n++] = (i32)i;
+    }
+    /* Simple insertion sort by wait_seq (UPROC_MAX is tiny). */
+    for (i32 a = 1; a < n; a++) {
+        i32 key = idx[a];
+        i32 b = a - 1;
+        while (b >= 0 && up[idx[b]].wait_seq > up[key].wait_seq) {
+            idx[b + 1] = idx[b];
+            b--;
+        }
+        idx[b + 1] = key;
+    }
+    i32 woken = 0;
+    for (i32 k = 0; k < n; k++) {
+        if (count != 0 && (u64)woken >= count)
+            break;
+        i32 i = idx[k];
+        up[i].state = UPROC_READY;
+        up[i].wait_channel = 0;
+        up[i].wait_seq = 0;
+        up[i].wait_deadline = 0;
+        up[i].frame[0] = 0; /* rax = success on resume */
+        woken++;
+    }
+    return woken;
+}
+
+/* V1.11: expire timed-out blocked waiters on every tick. Expired waiters
+ * become READY with rax = XHG_ETIMEDOUT in their saved frame; the scheduler
+ * picks them up on the next switch. */
+void uproc_tick(void)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        if (up[i].state != UPROC_BLOCKED || up[i].wait_deadline == 0)
+            continue;
+        if (xhg_ticks >= up[i].wait_deadline) {
             up[i].state = UPROC_READY;
             up[i].wait_channel = 0;
-            n++;
+            up[i].wait_seq = 0;
+            up[i].wait_deadline = 0;
+            up[i].frame[0] = (u64)XHG_ETIMEDOUT;
         }
     }
-    return n;
 }
 
 i32 uproc_current_pid(void)

@@ -18,8 +18,9 @@ static u64 pdpt[512] __attribute__((aligned(4096)));
 static u64 pd[512]  __attribute__((aligned(4096)));
 static u64 pt_kern[512] __attribute__((aligned(4096)));
 
-/* V1.1: per-process PML4 pools and per-space page-table pool. */
-#define USER_PML4_POOL 4
+/* V1.1: per-process PML4 pools and per-space page-table pool. V1.11: raised
+ * from 4 to 8 to fit the 6-process FIFO/timeout regression. */
+#define USER_PML4_POOL 8
 static u64 user_pml4_pool[USER_PML4_POOL][512] __attribute__((aligned(4096)));
 static u32 user_pml4_used;
 static u64 user_table_pool2[32][512] __attribute__((aligned(4096)));

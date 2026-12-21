@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 10
-#define XHG_VERSION_STRING "XHG Turbo X V1.10"
+#define XHG_VERSION_MINOR 11
+#define XHG_VERSION_STRING "XHG Turbo X V1.11"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -26,7 +26,8 @@ typedef enum {
     XHG_ERANGE = -5,
     XHG_ENOMEM = -6,
     XHG_ENOENT = -7,
-    XHG_EIO    = -8
+    XHG_EIO    = -8,
+    XHG_ETIMEDOUT = -9
 } xhg_err_t;
 
 /* Native XHG64 call numbers. These are not Linux call numbers. */
@@ -219,9 +220,13 @@ u64  uproc_enter_first(void);   /* pick first READY, switch CR3, return frame pt
 u64  uproc_preempt(struct xhg_frame *frame);
 u64  uproc_exit(i32 code);
 u64  uproc_yield(struct xhg_frame *frame);
-/* V1.10: ring-3 channel blocking/wakeup. */
-u64  uproc_wait(struct xhg_frame *frame, u64 channel);
-i32  uproc_wake(u64 channel);
+/* V1.10: ring-3 channel blocking/wakeup. V1.11: timeout + FIFO wake-one.
+ * wait: timeout ticks (0 = infinite); wake: count=0 wakes all, else oldest
+ * count waiters in FIFO order. */
+u64  uproc_wait(struct xhg_frame *frame, u64 channel, u64 timeout);
+i32  uproc_wake(u64 channel, u64 count);
+/* V1.11: expire timed-out blocked waiters on every tick. */
+void uproc_tick(void);
 i32  uproc_current_pid(void);
 i32  uproc_is_running(void);
 void uproc_list(void);
@@ -240,6 +245,8 @@ void shell_auto_test(void);
 void shell_fault_test(void);
 /* V1.10: ring-3 wait/wake test, only compiled with -DXHG_AUTO_WAIT. */
 void shell_wait_test(void);
+/* V1.11: FIFO wake-one + timeout regression, only compiled with -DXHG_AUTO_WAIT2. */
+void shell_wait2_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

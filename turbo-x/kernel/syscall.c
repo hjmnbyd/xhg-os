@@ -118,9 +118,10 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
 
     case XHG_SYS_WAIT:
         /* V1.10: ring-3 processes block on a channel and switch to the next
-         * READY process; kernel tasks keep the task_wait path. */
+         * READY process; kernel tasks keep the task_wait path. V1.11: a2 is
+         * the timeout in ticks (0 = infinite). */
         if (uproc_is_running()) {
-            u64 frame = uproc_wait(f, a1);
+            u64 frame = uproc_wait(f, a1, a2);
             if (frame)
                 xhg_syscall_next_frame = frame;
             return XHG_OK;
@@ -128,8 +129,9 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
         return (u64)task_wait(a1);
 
     case XHG_SYS_WAKE:
+        /* V1.11: a2 = count (0 = wake all, else oldest count in FIFO). */
         if (uproc_is_running())
-            return (u64)uproc_wake(a1);
+            return (u64)uproc_wake(a1, a2);
         return (u64)task_wake(a1);
 
     case XHG_SYS_OPEN: {

@@ -226,6 +226,8 @@ u64 task_preempt(struct xhg_frame *frame)
 u64 irq_tick_handler(struct xhg_frame *frame)
 {
     timer_tick();
+    /* V1.11: expire timed-out blocked user waiters before preemption. */
+    uproc_tick();
     if (uproc_is_running())
         return uproc_preempt(frame);
     /* V1.8: kernel tasks run in the global kernel PML4; do not touch CR3 on
