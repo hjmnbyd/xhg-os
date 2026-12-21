@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 9
-#define XHG_VERSION_STRING "XHG Turbo X V1.9"
+#define XHG_VERSION_MINOR 10
+#define XHG_VERSION_STRING "XHG Turbo X V1.10"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -219,6 +219,9 @@ u64  uproc_enter_first(void);   /* pick first READY, switch CR3, return frame pt
 u64  uproc_preempt(struct xhg_frame *frame);
 u64  uproc_exit(i32 code);
 u64  uproc_yield(struct xhg_frame *frame);
+/* V1.10: ring-3 channel blocking/wakeup. */
+u64  uproc_wait(struct xhg_frame *frame, u64 channel);
+i32  uproc_wake(u64 channel);
 i32  uproc_current_pid(void);
 i32  uproc_is_running(void);
 void uproc_list(void);
@@ -235,6 +238,8 @@ void shell_run_line(const char *line);
 void shell_auto_test(void);
 /* V1.4: ring-3 fault isolation test, only compiled with -DXHG_AUTO_FAULT. */
 void shell_fault_test(void);
+/* V1.10: ring-3 wait/wake test, only compiled with -DXHG_AUTO_WAIT. */
+void shell_wait_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

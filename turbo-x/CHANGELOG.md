@@ -1,5 +1,38 @@
 # XHG Turbo X 更新记录
 
+## V1.10 — 2026-12-21
+
+### ring-3 用户态通道阻塞等待/唤醒：WAIT(10)/WAKE(11) 真正阻塞用户进程
+
+V1.9 之前 WAIT/WAKE 系统调用只走内核任务的 `task_wait/task_wake`，ring-3 用户进程调用时不会真正阻塞。本版让用户进程也能在通道上阻塞等待：WAIT 保存当前 syscall 帧、置 BLOCKED 并切到下一个 READY 进程，WAKE 唤醒同通道所有 BLOCKED 进程，被唤醒者回到 READY 并在下次调度时从 WAIT 返回点恢复。
+
+- **`kernel/uproc.c`**：新增 `UPROC_BLOCKED` 状态（4）与 `wait_channel` 字段；`uproc_wait(frame, channel)` 保存当前 syscall 帧到进程表、置 BLOCKED、记录通道，再 `uproc_pick_next` 切到下一个 READY 进程并返回其帧；无 READY 进程时回退为继续运行（避免死锁停机）。`uproc_wake(channel)` 遍历进程表，把同通道 BLOCKED 进程置回 READY 并清通道，返回唤醒数。`uproc_state_name` 增加 `blocked`。
+- **`kernel/syscall.c`**：`XHG_SYS_WAIT` 在 `uproc_is_running()` 时走 `uproc_wait`，把返回帧交给 `xhg_syscall_next_frame` 切换；`XHG_SYS_WAKE` 走 `uproc_wake`；内核任务路径保留 `task_wait/task_wake`。
+- **`kernel/xhg.h`**：版本升到 V1.10，声明 `uproc_wait/uproc_wake` 与 `shell_wait_test`，进程结构增加 `wait_channel`。
+- **`kernel/shell.c` / `kernel/main.c`**：新增 `XHG_AUTO_WAIT` 测试分支 `shell_wait_test()`，创建 u_g（等待者）与 u_h（唤醒者）并进入调度。
+- **`user/u_g.S`**：等待者，打印 `G: waiting on channel 7` 后 `WAIT(7)`，被唤醒后打印 `G: resumed after wake` 并 exit 0。
+- **`user/u_h.S`**：唤醒者，打印 `H: waking channel 7` 后 `WAKE(7)`，再打印 `H: wake sent` 并 exit 0。
+- **`build.sh`**：新增 `XHG_AUTO_WAIT` 构建分支（`floppy_wait.img`），用户程序编译循环加入 u_g/u_h。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64，BSS 红线通过（`__bss_end` 67461120 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）：
+  - `XHG_AUTO_WAIT`：u_g 打印 waiting，u_h 打印 waking/wake sent，u_g 被唤醒后打印 resumed，两者 exit=0。
+  - `XHG_AUTO_USER`：u_a/u_b/u_c/u_d 全部 exit=0，u_c 写 test.txt、u_d 读回 `XHG file write OK`。
+  - `XHG_AUTO_FAULT`：u_e 读 supervisor 页触发 vector=14 error=5，exit=270，同轮 u_a 正常 exit=0。
+  - `XHG_AUTO_TEST`：spin worker preempt_switches=7、exit=0。
+  - `XHG_AUTO_DISK`：ATA 探测、DISK_READ_OK。
+  - `XHG_AUTO_DISK_USER`：u_f 写 persist.txt 并读回 `XHG disk persist OK`，exit=0。
+  - `XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK。
+  - 默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 通道等待的多等待者、超时与等待队列 FIFO 顺序（当前 WAKE 唤醒同通道全部 BLOCKED，无超时）。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理。
+
 ## V1.9 — 2026-12-21
 
 ### 独立内核 PML4：trap 入口切 CR3 到内核 PML4，出口恢复目标用户 PML4

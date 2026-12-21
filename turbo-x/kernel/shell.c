@@ -485,6 +485,49 @@ void shell_disk_user_verify(void)
 }
 #endif
 
+/* V1.10: ring-3 channel wait/wake regression. Launches u_g (waits on channel
+ * 7) and u_h (wakes channel 7). u_g blocks, u_h wakes it, u_g resumes and
+ * exits 0; user_exit_halt dumps both exit codes. Only compiled into the
+ * XHG_AUTO_WAIT test image. */
+#ifdef XHG_AUTO_WAIT
+extern const u8 _binary_u_g_elf_start[];
+extern const u8 _binary_u_g_elf_end[];
+extern const u8 _binary_u_h_elf_start[];
+extern const u8 _binary_u_h_elf_end[];
+
+void shell_wait_test(void)
+{
+    uproc_init();
+
+    u64 g_size = (u64)_binary_u_g_elf_end - (u64)_binary_u_g_elf_start;
+    i32 pg = uproc_create("u_g", _binary_u_g_elf_start, g_size);
+    if (pg < 0) {
+        console_puts("[wait-test] u_g create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    u64 h_size = (u64)_binary_u_h_elf_end - (u64)_binary_u_h_elf_start;
+    i32 ph = uproc_create("u_h", _binary_u_h_elf_start, h_size);
+    if (ph < 0) {
+        console_puts("[wait-test] u_h create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    console_puts("[wait-test] launched u_g pid=");
+    print_dec((u64)pg);
+    console_puts(" u_h pid=");
+    print_dec((u64)ph);
+    console_puts("\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[wait-test] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

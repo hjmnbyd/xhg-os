@@ -53,6 +53,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_DISK_USER_VERIFY)
     /* V1.7: user-program disk persistence verify after a second boot. */
     shell_disk_user_verify();
+#elif defined(XHG_AUTO_WAIT)
+    /* V1.10: ring-3 channel wait/wake regression (test image only). */
+    shell_wait_test();
 #else
     shell_run_line("help");
 #endif

@@ -22,6 +22,7 @@
 #define UPROC_READY   1
 #define UPROC_RUNNING 2
 #define UPROC_EXITED  3
+#define UPROC_BLOCKED 4   /* V1.10: waiting on a channel */
 
 struct uproc {
     u32  pid;
@@ -33,6 +34,7 @@ struct uproc {
     u32  state;
     u32  quantum;
     i32  exit_code;
+    u64  wait_channel; /* V1.10: blocked wait channel, 0 = not waiting */
 };
 
 static struct uproc up[UPROC_MAX];
@@ -63,6 +65,7 @@ void uproc_init(void)
         up[i].state = UPROC_FREE;
         up[i].quantum = 0;
         up[i].exit_code = 0;
+        up[i].wait_channel = 0;
         xhg_strncpy(up[i].name, "uproc", sizeof(up[i].name));
         for (u32 r = 0; r < 22; r++)
             up[i].frame[r] = 0;
@@ -112,6 +115,7 @@ i32 uproc_create(const char *name, const void *image, u64 size)
         up[i].state = UPROC_READY;
         up[i].quantum = UPROC_QUANTUM;
         up[i].exit_code = 0;
+        up[i].wait_channel = 0;
 
         /* Build the initial ring-3 frame. */
         u64 *f = up[i].frame;
@@ -222,6 +226,50 @@ u64 uproc_yield(struct xhg_frame *frame)
     return (u64)up[next].frame;
 }
 
+/* V1.10: block the current user process on channel, save its syscall frame
+ * and switch to the next READY process. Returns the next frame pointer, or 0
+ * if no READY process exists (caller stays on the current process). */
+u64 uproc_wait(struct xhg_frame *frame, u64 channel)
+{
+    if (up_current < 0)
+        return 0;
+
+    /* Save the current syscall frame so the waiter resumes after WAIT. */
+    for (u32 r = 0; r < 22; r++)
+        up[up_current].frame[r] = ((u64 *)frame)[r];
+    up[up_current].state = UPROC_BLOCKED;
+    up[up_current].wait_channel = channel;
+
+    i32 next = uproc_pick_next();
+    if (next < 0) {
+        /* No runnable process: undo the block and stay (test always has a
+         * waker; this avoids a deadlock halt in the fallback path). */
+        up[up_current].state = UPROC_RUNNING;
+        up[up_current].wait_channel = 0;
+        xhg_return_cr3 = up[up_current].pml4;
+        return 0;
+    }
+    up_current = next;
+    up[next].state = UPROC_RUNNING;
+    up[next].quantum = UPROC_QUANTUM;
+    xhg_return_cr3 = up[next].pml4;
+    return (u64)up[next].frame;
+}
+
+/* V1.10: wake every BLOCKED process waiting on channel. Returns count. */
+i32 uproc_wake(u64 channel)
+{
+    i32 n = 0;
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        if (up[i].state == UPROC_BLOCKED && up[i].wait_channel == channel) {
+            up[i].state = UPROC_READY;
+            up[i].wait_channel = 0;
+            n++;
+        }
+    }
+    return n;
+}
+
 i32 uproc_current_pid(void)
 {
     if (up_current < 0)
@@ -287,6 +335,7 @@ static const char *uproc_state_name(u32 s)
     switch (s) {
     case UPROC_READY:   return "ready";
     case UPROC_RUNNING: return "running";
+    case UPROC_BLOCKED: return "blocked";
     case UPROC_EXITED:  return "exited";
     default:            return "free";
     }
