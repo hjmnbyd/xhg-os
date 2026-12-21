@@ -44,6 +44,9 @@ elif [ "${XHG_AUTO_WAIT:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_WAIT2:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_WAIT2"
     IMG_NAME="floppy_wait2.img"
+elif [ "${XHG_AUTO_SEM:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_SEM"
+    IMG_NAME="floppy_sem.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 
@@ -68,7 +71,7 @@ done
 
 echo "[4b/6] Building embedded ring-3 user programs..."
 mkdir -p build/user
-for u in u_a u_b u_c u_d u_e u_f u_g u_h u_i u_j u_k u_l u_m u_n; do
+for u in u_a u_b u_c u_d u_e u_f u_g u_h u_i u_j u_k u_l u_m u_n u_o u_p u_q u_r u_s u_t; do
     "$CC" $CFLAGS -c user/$u.S -o build/user/$u.o
     # V1.3: single-segment user linker script (one PT_LOAD, no extra ELF-header
     # segment at 0x6ffffffff000).

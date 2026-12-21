@@ -59,6 +59,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_WAIT2)
     /* V1.11: FIFO wake-one + timeout regression (test image only). */
     shell_wait2_test();
+#elif defined(XHG_AUTO_SEM)
+    /* V1.12: counting semaphore regression (test image only). */
+    shell_sem_test();
 #else
     shell_run_line("help");
 #endif

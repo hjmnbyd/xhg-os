@@ -134,6 +134,26 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
             return (u64)uproc_wake(a1, a2);
         return (u64)task_wake(a1);
 
+    case XHG_SYS_SEM_INIT:
+        /* V1.12: initialize counting semaphore id with initial tokens. */
+        return (u64)sem_init((u32)a1, (u32)a2);
+
+    case XHG_SYS_SEM_WAIT:
+        /* V1.12: consume a token or block on the semaphore channel. */
+        if (uproc_is_running()) {
+            u64 frame = sem_wait(f, (u32)a1, a2);
+            if (frame)
+                xhg_syscall_next_frame = frame;
+            return XHG_OK;
+        }
+        return (u64)XHG_ENOSYS;
+
+    case XHG_SYS_SEM_POST:
+        /* V1.12: wake oldest waiter or store a token. */
+        if (uproc_is_running())
+            return (u64)sem_post((u32)a1);
+        return (u64)XHG_ENOSYS;
+
     case XHG_SYS_OPEN: {
         /* V1.2: validate the user path pointer byte-by-byte and copy it into
          * a kernel buffer before touching the MFS. */

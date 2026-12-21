@@ -581,6 +581,59 @@ void shell_wait2_test(void)
 }
 #endif
 
+/* V1.12: counting semaphore regression.
+ * u_o SEM_INIT(0,2); u_p/u_q consume the two tokens; u_r blocks on sem0;
+ * u_s spins to tick 30 then SEM_POST(0) wakes u_r; u_t waits sem1 with a
+ * 40-tick timeout and expects XHG_ETIMEDOUT. Only compiled into the
+ * XHG_AUTO_SEM test image. */
+#ifdef XHG_AUTO_SEM
+extern const u8 _binary_u_o_elf_start[];
+extern const u8 _binary_u_o_elf_end[];
+extern const u8 _binary_u_p_elf_start[];
+extern const u8 _binary_u_p_elf_end[];
+extern const u8 _binary_u_q_elf_start[];
+extern const u8 _binary_u_q_elf_end[];
+extern const u8 _binary_u_r_elf_start[];
+extern const u8 _binary_u_r_elf_end[];
+extern const u8 _binary_u_s_elf_start[];
+extern const u8 _binary_u_s_elf_end[];
+extern const u8 _binary_u_t_elf_start[];
+extern const u8 _binary_u_t_elf_end[];
+
+void shell_sem_test(void)
+{
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[6] = {
+        { "u_o", _binary_u_o_elf_start, _binary_u_o_elf_end },
+        { "u_p", _binary_u_p_elf_start, _binary_u_p_elf_end },
+        { "u_q", _binary_u_q_elf_start, _binary_u_q_elf_end },
+        { "u_r", _binary_u_r_elf_start, _binary_u_r_elf_end },
+        { "u_s", _binary_u_s_elf_start, _binary_u_s_elf_end },
+        { "u_t", _binary_u_t_elf_start, _binary_u_t_elf_end },
+    };
+    for (int k = 0; k < 6; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[sem-test] create failed: ");
+            console_puts(procs[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[sem-test] launched u_o..u_t\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[sem-test] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

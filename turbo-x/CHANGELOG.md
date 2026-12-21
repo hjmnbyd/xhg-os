@@ -1,5 +1,37 @@
 # XHG Turbo X 更新记录
 
+## V1.12 — 2026-12-21
+
+### 计数信号量：SEM_INIT(14)/SEM_WAIT(15)/SEM_POST(16)
+
+V1.11 的 WAIT/WAKE 只做事件通道，没有「令牌计数」。本版新增计数信号量：SEM_INIT 设定初始令牌数，SEM_WAIT 有令牌时立即消费、无令牌时阻塞在信号量通道上，SEM_POST 优先唤醒 FIFO 队首等待者、无等待者时存一个令牌。阻塞/超时复用 V1.11 的 uproc_wait/uproc_wake 机制，超时到期以 `XHG_ETIMEDOUT(-9)` 恢复，可重试。
+
+- **`kernel/sem.c`（新增）**：8 个信号量槽位，通道 100..107 与用户 WAIT/WAKE 通道隔离；`sem_init(id, initial)` 置令牌数，`sem_post(id)` 先 `uproc_wake(channel, 1)` 唤醒最老等待者，无等待者则 `count++` 存令牌，`sem_wait(frame, id, timeout)` 有令牌直接消费返回 0，否则走 `uproc_wait` 阻塞。
+- **`kernel/syscall.c`**：新增 `XHG_SYS_SEM_INIT=14`、`XHG_SYS_SEM_WAIT=15`、`XHG_SYS_SEM_POST=16`；SEM_WAIT 阻塞时把返回帧交给 `xhg_syscall_next_frame` 切换，内核任务路径返回 `XHG_ENOSYS`。
+- **`kernel/xhg.h`**：版本升到 V1.12，新增三个调用号与 `sem_init/sem_post/sem_wait`、`shell_sem_test` 声明；补 `shell_disk_unlink_verify` 声明消除既有隐式声明警告。
+- **`kernel/shell.c` / `kernel/main.c`**：新增 `XHG_AUTO_SEM` 测试分支 `shell_sem_test()`，创建 u_o..u_t。
+- **`user/u_o.S`**：SEM_INIT(0,2) 打印 `O: INIT2`；**`u_p.S`/`u_q.S`**：各消费一个令牌，打印 `P: GOT1`/`Q: GOT2`；**`u_r.S`**：阻塞后被 POST 唤醒，打印 `R: WOKEN`；**`u_s.S`**：tick 30 后 SEM_POST(0) 并伴跑到 tick 60 保持调度存活；**`u_t.S`**：SEM_WAIT(1,40) 超时返回 -9，打印 `T: TIMEOUT_OK`。
+- **`build.sh`**：新增 `XHG_AUTO_SEM` 分支（`floppy_sem.img`），用户程序编译循环加入 u_o..u_t。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67506176 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）：
+  - `XHG_AUTO_SEM`：O: INIT2、P: GOT1、Q: GOT2、S: POST、R: WOKEN、T: TIMEOUT_OK，六进程全部 exit=0。
+  - `XHG_AUTO_WAIT2`：I: TIMEOUT_OK、J: FIRST、K: SECOND、L: WAKE_ONE、M: WAKE_ALL，六进程 exit=0。
+  - `XHG_AUTO_WAIT`：G: resumed after wake、H: wake sent，exit=0。
+  - `XHG_AUTO_USER`：XHG file write OK，u_a~u_d exit=0。
+  - `XHG_AUTO_FAULT`：u_e vector=14 error=5 exit=270，u_a exit=0。
+  - `XHG_AUTO_TEST`：preempt_switches=7，exit=0。
+  - `XHG_AUTO_DISK`：DISK_READ_OK；`XHG_AUTO_DISK_USER`：persist OK，u_f exit=0；`XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK。
+  - 默认镜像启动到 shell 无异常。
+
+### 尚未完成
+
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+- 信号量跨通道公平性、超时后重新等待的多轮重试压测。
+- 磁盘 MFS 多文件并发分配与目录项删除后的碎片整理。
+
 ## V1.11 — 2026-12-21
 
 ### 通道等待 FIFO 唤醒与超时：WAIT(10) 支持 timeout，WAKE(11) 支持 wake-one

@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 11
-#define XHG_VERSION_STRING "XHG Turbo X V1.11"
+#define XHG_VERSION_MINOR 12
+#define XHG_VERSION_STRING "XHG Turbo X V1.12"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -44,7 +44,10 @@ typedef enum {
 #define XHG_SYS_WAKE    11
 #define XHG_SYS_FWRITE  12
 #define XHG_SYS_UNLINK  13
-#define XHG_SYS_NR_MAX  XHG_SYS_UNLINK
+#define XHG_SYS_SEM_INIT 14
+#define XHG_SYS_SEM_WAIT 15
+#define XHG_SYS_SEM_POST 16
+#define XHG_SYS_NR_MAX  XHG_SYS_SEM_POST
 
 /* open() flags (native XHG64, not Linux). */
 #define XHG_O_RDONLY  0x00
@@ -203,6 +206,8 @@ void shell_disk_verify(void);
 /* V1.7: user-program disk persistence harnesses (only compiled with flags). */
 void shell_disk_user_test(void);
 void shell_disk_user_verify(void);
+/* V1.6: disk unlink persistence verify (only compiled with flags). */
+void shell_disk_unlink_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);
@@ -234,6 +239,14 @@ void uproc_list(void);
 i32  uproc_exit_code_by_pid(i32 pid);
 void uproc_dump_codes(void);
 
+/* sem.c — V1.12 counting semaphores.
+ * SEM_INIT(id, initial) sets the token count; SEM_WAIT(id, timeout) consumes
+ * a token or blocks on the semaphore channel (timeout ticks, 0 = infinite);
+ * SEM_POST(id) wakes the oldest waiter or stores a token when none waits. */
+i32  sem_init(u32 id, u32 initial);
+i32  sem_post(u32 id);
+u64  sem_wait(struct xhg_frame *frame, u32 id, u64 timeout);
+
 /* switch.S: load a saved frame and iretq (used to enter the first user task). */
 void xhg_iretq_frame(u64 frame_ptr);
 
@@ -247,6 +260,8 @@ void shell_fault_test(void);
 void shell_wait_test(void);
 /* V1.11: FIFO wake-one + timeout regression, only compiled with -DXHG_AUTO_WAIT2. */
 void shell_wait2_test(void);
+/* V1.12: counting semaphore regression, only compiled with -DXHG_AUTO_SEM. */
+void shell_sem_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);
