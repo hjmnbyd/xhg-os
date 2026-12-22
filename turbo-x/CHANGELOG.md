@@ -1,5 +1,33 @@
 # XHG Turbo X 更新记录
 
+## V1.15 — 2026-12-22
+
+### 磁盘 MFS 多文件共存、位图记账一致性与删除复用压测
+
+V1.14 遗留的「磁盘 MFS 多文件并发分配与目录项删除后碎片整理」本版先补齐可在 TCG 下确定性验证的部分：多文件共存、位图与目录项记账一致、删除后空间被新文件复用。
+
+- **`kernel/dmfs.c`**：新增 `dmfs_verify()` 一致性检查——遍历目录项，校验每个已分配段都在位图中置位、任意两个文件的扇区区间不重叠、已分配扇区总数与位图置位位数相等；不一致时打印具体扇区并返回 `XHG_EIO`。新增内部 `dmfs_bitmap_used()` 统计位图置位位数。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_DISK_MULTI` 测试分支 `shell_disk_multi_test()`：创建 m1..m6 六个不同长度（16/512/1000/300/2048/700 字节）、不同填充种子的文件，逐个写回读校验，检查扇区区间互不重叠并跑 `dmfs_verify`；删除 m2、m5 后再次校验，再创建 m7（1024 字节）确认它落入被释放的扇区区间（复用 m5 的 4 扇区空闲段），最后确认 m1/m3/m4/m6 仍能正确读回。
+- **`kernel/main.c`**：新增 `XHG_AUTO_DISK_MULTI` 分发。
+- **`kernel/xhg.h`**：版本升到 V1.15，声明 `dmfs_verify`、`shell_disk_multi_test`。
+- **`build.sh`**：新增 `XHG_AUTO_DISK_MULTI` 分支（`floppy_multi.img`）。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67878912 < 0x4500000），kernel.bin 35744 字节落在引导扇区 64KB 读窗口内。
+- QEMU TCG（core2duo、128M、无 KVM）全量回归：
+  - `XHG_AUTO_DISK_MULTI`：m1..m6 写读一致、VERIFY_OK、UNLINK_OK、m7 复用 start=10、SURVIVORS_OK、DISK_MULTI_OK。
+  - `XHG_AUTO_SEM3`：AG: RESET_OK、AE: RETRY3_OK，五进程 exit=0；`XHG_AUTO_SEM2`：Z: RETRY_OK，七进程 exit=0；`XHG_AUTO_SEM`：Q: GOT2、R: WOKEN、T: TIMEOUT_OK，六进程 exit=0。
+  - `XHG_AUTO_WAIT2`：I: TIMEOUT_OK，六进程 exit=0；`XHG_AUTO_WAIT`：G/H 唤醒退出 exit=0。
+  - `XHG_AUTO_FAULT`：u_e vector=14 error=5 exit=270，u_a exit=0；`XHG_AUTO_TEST`：preempt_switches=7。
+  - `XHG_AUTO_DISK`：DISK_READ_OK；`XHG_AUTO_DISK_USER`：persist OK；`XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK。
+
+### 尚未完成
+
+- 多进程同时写盘的真正并发分配（当前为单线程顺序创建）、删除后碎片整理与跨文件空闲段合并。
+- 信号量跨通道公平性、销毁后再初始化的并发竞态、SEM_DESTROY 与超时同时发生的边界。
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+
 ## V1.14 — 2026-12-22
 
 ### 信号量销毁 SEM_DESTROY、多轮超时重等压测

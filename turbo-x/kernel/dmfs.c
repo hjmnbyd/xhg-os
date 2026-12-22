@@ -323,3 +323,79 @@ void dmfs_list(void)
         }
     }
 }
+
+/* V1.15: count set bits in the free-sector bitmap. */
+static u32 dmfs_bitmap_used(void)
+{
+    u32 n = 0;
+    for (u32 i = 0; i < sizeof(bitmap); i++) {
+        u8 b = bitmap[i];
+        while (b) {
+            n += (u32)(b & 1);
+            b >>= 1;
+        }
+    }
+    return n;
+}
+
+static void dmfs_print_u32(u32 v)
+{
+    char tmp[12];
+    i32 n = 0;
+    if (v == 0) {
+        console_putc('0');
+        return;
+    }
+    while (v) { tmp[n++] = (char)('0' + v % 10); v /= 10; }
+    while (n > 0) console_putc(tmp[--n]);
+}
+
+/* V1.15: consistency check. Every used entry's sector run must be marked in
+ * the bitmap; no two entries may overlap; the sum of allocated sectors must
+ * equal the bitmap set-bit count. Returns XHG_OK or XHG_EIO with a report. */
+i32 dmfs_verify(void)
+{
+    u32 allocated = 0;
+    for (u32 i = 0; i < DMFS_MAX_FILES; i++) {
+        if (!dir[i].used)
+            continue;
+        u32 sectors = (dir[i].size + 511) / 512;
+        if (sectors == 0)
+            sectors = 1;
+        for (u32 k = 0; k < sectors; k++) {
+            u32 s = dir[i].start + k;
+            if (!bm_test(s)) {
+                console_puts("[dmfs-verify] unmarked sector ");
+                dmfs_print_u32(s);
+                console_puts("\n");
+                return XHG_EIO;
+            }
+        }
+        for (u32 j = 0; j < i; j++) {
+            if (!dir[j].used)
+                continue;
+            u32 js = (dir[j].size + 511) / 512;
+            if (js == 0)
+                js = 1;
+            u32 a0 = dir[i].start, a1 = dir[i].start + sectors;
+            u32 b0 = dir[j].start, b1 = dir[j].start + js;
+            if (a0 < b1 && b0 < a1) {
+                console_puts("[dmfs-verify] overlap at ");
+                dmfs_print_u32(a0);
+                console_puts("\n");
+                return XHG_EIO;
+            }
+        }
+        allocated += sectors;
+    }
+    u32 bm = dmfs_bitmap_used();
+    if (bm != allocated) {
+        console_puts("[dmfs-verify] bitmap mismatch bm=");
+        dmfs_print_u32(bm);
+        console_puts(" alloc=");
+        dmfs_print_u32(allocated);
+        console_puts("\n");
+        return XHG_EIO;
+    }
+    return XHG_OK;
+}

@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 14
-#define XHG_VERSION_STRING "XHG Turbo X V1.14"
+#define XHG_VERSION_MINOR 15
+#define XHG_VERSION_STRING "XHG Turbo X V1.15"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -201,6 +201,7 @@ i32  dmfs_lookup(const char *name);
 i32  dmfs_unlink(i32 idx);
 i32  dmfs_is_mounted(void);
 u32  dmfs_entry_start(i32 idx);
+i32  dmfs_verify(void);
 void dmfs_list(void);
 
 /* shell.c — V1.5 disk MFS auto-test harnesses (only compiled with flags). */
@@ -211,6 +212,8 @@ void shell_disk_user_test(void);
 void shell_disk_user_verify(void);
 /* V1.6: disk unlink persistence verify (only compiled with flags). */
 void shell_disk_unlink_verify(void);
+/* V1.15: multi-file coexistence, bitmap accounting and delete/reuse. */
+void shell_disk_multi_test(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);

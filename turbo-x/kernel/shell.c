@@ -485,6 +485,190 @@ void shell_disk_user_verify(void)
 }
 #endif
 
+/* V1.15: multi-file coexistence, bitmap accounting and delete/reuse
+ * regression. Mounts the disk MFS, creates six files of varying sizes with
+ * distinct payloads, reads each back, checks disjoint sector runs and runs
+ * dmfs_verify; deletes m2/m5, verifies the bitmap, then creates m7 which
+ * reuses freed sectors and confirms the surviving files still read back.
+ * Only compiled into the XHG_AUTO_DISK_MULTI test image. */
+#ifdef XHG_AUTO_DISK_MULTI
+static char multi_buf[4096];
+static char multi_rbuf[4096];
+
+static void multi_fill(char *buf, u32 len, u8 seed)
+{
+    for (u32 i = 0; i < len; i++)
+        buf[i] = (char)(seed + (i % 26));
+}
+
+void shell_disk_multi_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[multi] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[multi] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[multi] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    struct { const char *name; u32 len; u8 seed; } files[6] = {
+        { "m1.txt", 16,   'A' },
+        { "m2.txt", 512,  'B' },
+        { "m3.txt", 1000, 'C' },
+        { "m4.txt", 300,  'D' },
+        { "m5.txt", 2048, 'E' },
+        { "m6.txt", 700,  'F' },
+    };
+    i32 idx[6];
+    u32 start[6];
+    for (int k = 0; k < 6; k++) {
+        idx[k] = dmfs_create(files[k].name);
+        if (idx[k] < 0) {
+            console_puts("[multi] create fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        multi_fill(multi_buf, files[k].len, files[k].seed);
+        if (dmfs_write(idx[k], multi_buf, files[k].len) < 0) {
+            console_puts("[multi] write fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < sizeof(multi_rbuf); i++) multi_rbuf[i] = 0;
+        i32 r = dmfs_read(idx[k], multi_rbuf, files[k].len);
+        if (r != (i32)files[k].len) {
+            console_puts("[multi] read len fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < files[k].len; i++) {
+            if (multi_rbuf[i] != multi_buf[i]) {
+                console_puts("[multi] read mismatch: ");
+                console_puts(files[k].name);
+                console_puts("\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+        start[k] = dmfs_entry_start(idx[k]);
+        console_puts("[multi] ");
+        console_puts(files[k].name);
+        console_puts(" ok start=");
+        print_dec((u64)start[k]);
+        console_puts("\n");
+    }
+
+    /* Sector runs must be disjoint. */
+    for (int a = 0; a < 6; a++) {
+        for (int b = a + 1; b < 6; b++) {
+            u32 sa = start[a], ea = sa + (files[a].len + 511) / 512;
+            u32 sb = start[b], eb = sb + (files[b].len + 511) / 512;
+            if (sa < eb && sb < ea) {
+                console_puts("[multi] overlap between files\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+    }
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[multi] verify fail after create\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[multi] VERIFY_OK\n");
+
+    /* Delete m2 and m5; entries gone, bitmap still consistent. */
+    if (dmfs_unlink(idx[1]) != XHG_OK) {
+        console_puts("[multi] unlink m2 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_unlink(idx[4]) != XHG_OK) {
+        console_puts("[multi] unlink m5 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_lookup("m2.txt") >= 0 || dmfs_lookup("m5.txt") >= 0) {
+        console_puts("[multi] deleted file still present\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[multi] verify fail after unlink\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[multi] UNLINK_OK\n");
+
+    /* Create m7; it must land in a freed run and read back. */
+    i32 i7 = dmfs_create("m7.txt");
+    if (i7 < 0) {
+        console_puts("[multi] create m7 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    multi_fill(multi_buf, 1024, 'G');
+    if (dmfs_write(i7, multi_buf, 1024) < 0) {
+        console_puts("[multi] write m7 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    for (u32 i = 0; i < sizeof(multi_rbuf); i++) multi_rbuf[i] = 0;
+    if (dmfs_read(i7, multi_rbuf, 1024) != 1024) {
+        console_puts("[multi] read m7 len fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    for (u32 i = 0; i < 1024; i++) {
+        if (multi_rbuf[i] != multi_buf[i]) {
+            console_puts("[multi] m7 mismatch\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    u32 s7 = dmfs_entry_start(i7);
+    /* m7 must reuse a freed run: m2's 1-sector run or m5's 4-sector run. */
+    u32 m2_end = start[1] + 1;
+    u32 m5_end = start[4] + (files[4].len + 511) / 512;
+    int reused = (s7 >= start[1] && s7 < m2_end) || (s7 >= start[4] && s7 < m5_end);
+    if (!reused) {
+        console_puts("[multi] m7 did not reuse freed run s7=");
+        print_dec((u64)s7);
+        console_puts("\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[multi] m7 ok start=");
+    print_dec((u64)s7);
+    console_puts(" reused\n");
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[multi] verify fail after m7\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    /* Surviving files m1/m3/m4/m6 still read correctly. */
+    int surv[] = { 0, 2, 3, 5 };
+    for (int k = 0; k < 4; k++) {
+        int fi = surv[k];
+        multi_fill(multi_buf, files[fi].len, files[fi].seed);
+        for (u32 i = 0; i < sizeof(multi_rbuf); i++) multi_rbuf[i] = 0;
+        if (dmfs_read(idx[fi], multi_rbuf, files[fi].len) != (i32)files[fi].len) {
+            console_puts("[multi] survivor read fail\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < files[fi].len; i++) {
+            if (multi_rbuf[i] != multi_buf[i]) {
+                console_puts("[multi] survivor mismatch\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+    }
+    console_puts("[multi] SURVIVORS_OK\n");
+    console_puts("[multi] DISK_MULTI_OK\n");
+    for (;;) asm volatile("hlt");
+}
+#endif
+
 /* V1.10: ring-3 channel wait/wake regression. Launches u_g (waits on channel
  * 7) and u_h (wakes channel 7). u_g blocks, u_h wakes it, u_g resumes and
  * exits 0; user_exit_halt dumps both exit codes. Only compiled into the

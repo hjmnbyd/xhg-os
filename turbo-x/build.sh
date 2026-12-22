@@ -53,6 +53,9 @@ elif [ "${XHG_AUTO_SEM2:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_SEM3:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_SEM3"
     IMG_NAME="floppy_sem3.img"
+elif [ "${XHG_AUTO_DISK_MULTI:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_DISK_MULTI"
+    IMG_NAME="floppy_multi.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 
