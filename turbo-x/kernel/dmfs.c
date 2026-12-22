@@ -399,3 +399,68 @@ i32 dmfs_verify(void)
     }
     return XHG_OK;
 }
+
+/* V1.16: compact all used files to the low end of the data area. Files are
+ * processed in ascending start order; each file is read into a RAM buffer
+ * first, its old run freed, then written to the growing prefix cursor. The
+ * destination cursor never overlaps an unprocessed source, so the move is
+ * safe. After compaction the used sectors form one contiguous prefix and
+ * free space is one tail run; the bitmap is rebuilt from scratch. Returns
+ * XHG_OK or XHG_EIO on a disk error. */
+i32 dmfs_defrag(void)
+{
+    i32 order[DMFS_MAX_FILES];
+    u32 n = 0;
+    for (u32 i = 0; i < DMFS_MAX_FILES; i++) {
+        if (dir[i].used && dir[i].start != 0)
+            order[n++] = (i32)i;
+    }
+    /* Insertion sort by current start (ascending). */
+    for (u32 a = 1; a < n; a++) {
+        i32 key = order[a];
+        u32 b = a;
+        while (b > 0 && dir[order[b - 1]].start > dir[key].start) {
+            order[b] = order[b - 1];
+            b--;
+        }
+        order[b] = key;
+    }
+
+    static u8 defrag_buf[4096];
+    u32 cursor = DMFS_DATA_START;
+    for (u32 k = 0; k < n; k++) {
+        i32 idx = order[k];
+        u32 sectors = (dir[idx].size + 511) / 512;
+        if (sectors == 0)
+            sectors = 1;
+        /* Read the whole file into RAM before touching its old run. */
+        for (u32 s = 0; s < sectors; s++) {
+            if (ata_read_sectors(dir[idx].start + s, 1, defrag_buf + s * 512) != XHG_OK)
+                return XHG_EIO;
+        }
+        dmfs_free_run(dir[idx].start, sectors);
+        for (u32 s = 0; s < sectors; s++) {
+            if (ata_write_sectors(cursor + s, 1, defrag_buf + s * 512) != XHG_OK)
+                return XHG_EIO;
+        }
+        dir[idx].start = cursor;
+        cursor += sectors;
+    }
+
+    /* Rebuild the bitmap: clear all bits, set the compacted prefix. */
+    for (u32 i = 0; i < sizeof(bitmap); i++)
+        bitmap[i] = 0;
+    for (u32 k = 0; k < n; k++) {
+        i32 idx = order[k];
+        u32 sectors = (dir[idx].size + 511) / 512;
+        if (sectors == 0)
+            sectors = 1;
+        for (u32 s = 0; s < sectors; s++)
+            bm_set(dir[idx].start + s);
+    }
+    dmfs_next_free = cursor;
+    dmfs_flush_dir();
+    dmfs_flush_bitmap();
+    dmfs_flush_sb();
+    return XHG_OK;
+}

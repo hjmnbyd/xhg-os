@@ -1,5 +1,34 @@
 # XHG Turbo X 更新记录
 
+## V1.16 — 2026-12-23
+
+### 磁盘 MFS 删除后碎片整理与跨文件空闲段合并
+
+V1.15 遗留的「删除后碎片整理与跨文件空闲段合并」本版补齐。新增 `dmfs_defrag()`：把所有已用文件按当前 start 升序排列，逐个先整文件读入 RAM 缓冲，释放旧段，再写到从数据区起点（sector 5）开始的连续前缀游标；目标游标始终不与未处理源段重叠，移动安全。压缩完成后清空位图并按新前缀重建，`dmfs_next_free` 置为压缩尾，随后 flush 目录、位图和超级块。整理后已用扇区连成一个连续前缀，空闲空间合并为尾部一整段，新文件直接落在尾部。
+
+- **`kernel/dmfs.c`**：新增 `dmfs_defrag()`（插入排序按 start 升序、整文件读入再搬移、位图重建、flush）。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_DISK_DEFRAG` 测试分支 `shell_disk_defrag_test()`：建 m1..m6（16/512/1000/300/2048/700 字节）写读校验，删 m2、m5 留洞，跑 `dmfs_defrag()`，校验幸存者 m1/m3/m4/m6 从 sector 5 起连续前缀无空洞、搬移后读回正确，再建 m8（1024 字节）确认落在压缩尾之后。
+- **`kernel/main.c`**：新增 `XHG_AUTO_DISK_DEFRAG` 分发。
+- **`kernel/xhg.h`**：版本升到 V1.16，声明 `dmfs_defrag`、`shell_disk_defrag_test`。
+- **`build.sh`**：新增 `XHG_AUTO_DISK_DEFRAG` 分支（`floppy_defrag.img`）。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67887104 < 0x4500000），kernel.bin 39840 字节落在引导扇区 64KB 读窗口内。
+- QEMU TCG（core2duo、128M、无 KVM）全量回归：
+  - `XHG_AUTO_DISK_DEFRAG`：UNLINK_OK、DEFRAG_OK、PREFIX_OK end=11、SURVIVORS_OK、m8 start=11 tail、DISK_DEFRAG_OK。
+  - `XHG_AUTO_DISK_MULTI`：VERIFY_OK、UNLINK_OK、SURVIVORS_OK、DISK_MULTI_OK。
+  - `XHG_AUTO_SEM3`：AG: RESET_OK、AE: RETRY3_OK，五进程 exit=0；`XHG_AUTO_SEM2`：Z: RETRY_OK，七进程 exit=0；`XHG_AUTO_SEM`：R: WOKEN、T: TIMEOUT_OK，六进程 exit=0。
+  - `XHG_AUTO_WAIT2`：I: TIMEOUT_OK，六进程 exit=0；`XHG_AUTO_WAIT`：G/H 唤醒退出 exit=0。
+  - `XHG_AUTO_FAULT`：u_e vector=14 error=5 exit=270，u_a exit=0；`XHG_AUTO_TEST`：preempt_switches=7。
+  - `XHG_AUTO_DISK`：DISK_READ_OK；`XHG_AUTO_DISK_USER`：persist OK；`XHG_AUTO_DISK_UNLINK`：A_UNLINK_OK/REUSE_OK/DISK_UNLINK_OK。
+
+### 尚未完成
+
+- 多进程同时写盘的真正并发分配（当前为单线程顺序创建）；defrag 目前是整文件读入 RAM 的单线程搬移，未处理搬移中途掉电/崩溃的原子性。
+- 信号量跨通道公平性、销毁后再初始化的并发竞态、SEM_DESTROY 与超时同时发生的边界。
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+
 ## V1.15 — 2026-12-22
 
 ### 磁盘 MFS 多文件共存、位图记账一致性与删除复用压测

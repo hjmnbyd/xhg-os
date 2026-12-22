@@ -71,6 +71,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_DISK_MULTI)
     /* V1.15: multi-file coexistence, bitmap accounting and delete/reuse. */
     shell_disk_multi_test();
+#elif defined(XHG_AUTO_DISK_DEFRAG)
+    /* V1.16: defrag compaction and tail free-space coalescing. */
+    shell_disk_defrag_test();
 #else
     shell_run_line("help");
 #endif

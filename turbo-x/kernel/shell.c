@@ -669,6 +669,195 @@ void shell_disk_multi_test(void)
 }
 #endif
 
+/* V1.16: defrag compaction regression. Creates m1..m6 with varying lengths,
+ * deletes m2/m5 to leave holes, runs dmfs_defrag(), then checks that the
+ * surviving files form a contiguous prefix from sector 5, read back correctly,
+ * and that a new file m8 allocates in the coalesced tail. Only compiled into
+ * the XHG_AUTO_DISK_DEFRAG test image. */
+#ifdef XHG_AUTO_DISK_DEFRAG
+static char defrag_buf[4096];
+static char defrag_rbuf[4096];
+
+static void defrag_fill(char *buf, u32 len, u8 seed)
+{
+    for (u32 i = 0; i < len; i++)
+        buf[i] = (char)(seed + (i % 26));
+}
+
+void shell_disk_defrag_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[defrag] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[defrag] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[defrag] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    struct { const char *name; u32 len; u8 seed; } files[6] = {
+        { "m1.txt", 16,   'A' },
+        { "m2.txt", 512,  'B' },
+        { "m3.txt", 1000, 'C' },
+        { "m4.txt", 300,  'D' },
+        { "m5.txt", 2048, 'E' },
+        { "m6.txt", 700,  'F' },
+    };
+    i32 idx[6];
+    for (int k = 0; k < 6; k++) {
+        idx[k] = dmfs_create(files[k].name);
+        if (idx[k] < 0) {
+            console_puts("[defrag] create fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        defrag_fill(defrag_buf, files[k].len, files[k].seed);
+        if (dmfs_write(idx[k], defrag_buf, files[k].len) < 0) {
+            console_puts("[defrag] write fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < sizeof(defrag_rbuf); i++) defrag_rbuf[i] = 0;
+        if (dmfs_read(idx[k], defrag_rbuf, files[k].len) != (i32)files[k].len) {
+            console_puts("[defrag] read len fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < files[k].len; i++) {
+            if (defrag_rbuf[i] != defrag_buf[i]) {
+                console_puts("[defrag] read mismatch: ");
+                console_puts(files[k].name);
+                console_puts("\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+    }
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[defrag] verify fail after create\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    /* Delete m2 and m5 to leave holes. */
+    if (dmfs_unlink(idx[1]) != XHG_OK) {
+        console_puts("[defrag] unlink m2 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_unlink(idx[4]) != XHG_OK) {
+        console_puts("[defrag] unlink m5 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[defrag] verify fail after unlink\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[defrag] UNLINK_OK\n");
+
+    /* Compact the surviving files into a contiguous prefix. */
+    if (dmfs_defrag() != XHG_OK) {
+        console_puts("[defrag] defrag fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[defrag] verify fail after defrag\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[defrag] DEFRAG_OK\n");
+
+    /* Survivors m1/m3/m4/m6 must form a contiguous prefix from sector 5. */
+    int surv[] = { 0, 2, 3, 5 };
+    u32 expect = 5;
+    u32 compacted_end = 5;
+    for (int k = 0; k < 4; k++) {
+        int fi = surv[k];
+        u32 s = dmfs_entry_start(idx[fi]);
+        u32 secs = (files[fi].len + 511) / 512;
+        if (s != expect) {
+            console_puts("[defrag] prefix gap: ");
+            console_puts(files[fi].name);
+            console_puts(" start=");
+            print_dec((u64)s);
+            console_puts(" expect=");
+            print_dec((u64)expect);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        expect = s + secs;
+        compacted_end = expect;
+    }
+    console_puts("[defrag] PREFIX_OK end=");
+    print_dec((u64)compacted_end);
+    console_puts("\n");
+
+    /* Survivors still read back correctly after moving. */
+    for (int k = 0; k < 4; k++) {
+        int fi = surv[k];
+        defrag_fill(defrag_buf, files[fi].len, files[fi].seed);
+        for (u32 i = 0; i < sizeof(defrag_rbuf); i++) defrag_rbuf[i] = 0;
+        if (dmfs_read(idx[fi], defrag_rbuf, files[fi].len) != (i32)files[fi].len) {
+            console_puts("[defrag] survivor read fail\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < files[fi].len; i++) {
+            if (defrag_rbuf[i] != defrag_buf[i]) {
+                console_puts("[defrag] survivor mismatch\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+    }
+    console_puts("[defrag] SURVIVORS_OK\n");
+
+    /* New file m8 must allocate in the coalesced tail after the prefix. */
+    i32 i8 = dmfs_create("m8.txt");
+    if (i8 < 0) {
+        console_puts("[defrag] create m8 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    defrag_fill(defrag_buf, 1024, 'G');
+    if (dmfs_write(i8, defrag_buf, 1024) < 0) {
+        console_puts("[defrag] write m8 fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    for (u32 i = 0; i < sizeof(defrag_rbuf); i++) defrag_rbuf[i] = 0;
+    if (dmfs_read(i8, defrag_rbuf, 1024) != 1024) {
+        console_puts("[defrag] m8 read len fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    for (u32 i = 0; i < 1024; i++) {
+        if (defrag_rbuf[i] != defrag_buf[i]) {
+            console_puts("[defrag] m8 mismatch\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    u32 s8 = dmfs_entry_start(i8);
+    if (s8 < compacted_end) {
+        console_puts("[defrag] m8 allocated inside prefix s8=");
+        print_dec((u64)s8);
+        console_puts("\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[defrag] verify fail after m8\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[defrag] m8 ok start=");
+    print_dec((u64)s8);
+    console_puts(" tail\n");
+    console_puts("[defrag] DISK_DEFRAG_OK\n");
+    for (;;) asm volatile("hlt");
+}
+#endif
+
 /* V1.10: ring-3 channel wait/wake regression. Launches u_g (waits on channel
  * 7) and u_h (wakes channel 7). u_g blocks, u_h wakes it, u_g resumes and
  * exits 0; user_exit_halt dumps both exit codes. Only compiled into the
