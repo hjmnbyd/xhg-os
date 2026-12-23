@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 20
-#define XHG_VERSION_STRING "XHG Turbo X V1.20"
+#define XHG_VERSION_MINOR 21
+#define XHG_VERSION_STRING "XHG Turbo X V1.21"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -28,7 +28,8 @@ typedef enum {
     XHG_ENOENT = -7,
     XHG_EIO    = -8,
     XHG_ETIMEDOUT = -9,
-    XHG_EDESTROY = -10
+    XHG_EDESTROY = -10,
+    XHG_EMFILE = -11
 } xhg_err_t;
 
 /* Native XHG64 call numbers. These are not Linux call numbers. */
@@ -241,6 +242,9 @@ void shell_fd_lock_verify(void);
 /* V1.20: per-process fd table isolation harnesses. */
 void shell_fd_perproc_test(void);
 void shell_fd_perproc_verify(void);
+/* V1.21: per-process fd quota (EMFILE) + fd-number reuse harnesses. */
+void shell_fd_quota_test(void);
+void shell_fd_quota_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);

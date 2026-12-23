@@ -86,6 +86,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_FD_PERPROC)
     /* V1.20: per-process fd table isolation regression. */
     shell_fd_perproc_test();
+#elif defined(XHG_AUTO_FD_QUOTA)
+    /* V1.21: per-process fd quota (EMFILE) + fd-number reuse regression. */
+    shell_fd_quota_test();
 #else
     shell_run_line("help");
 #endif

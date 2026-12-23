@@ -1560,6 +1560,68 @@ void shell_fd_perproc_verify(void)
 }
 #endif
 
+/* V1.21: per-process fd quota + fd-number reuse regression.
+ * u_bg opens q.txt 16 times (fills the 16-slot table), the 17th open must
+ * return EMFILE (-11); it then closes fd 3 and reopens, expecting fd 3 again
+ * (slot recycling), and closes all fds before exit. After exit,
+ * shell_fd_quota_verify() checks the disk bitmap and that every fd table is
+ * empty. Only compiled into XHG_AUTO_FD_QUOTA. */
+#ifdef XHG_AUTO_FD_QUOTA
+extern const u8 _binary_u_bg_elf_start[];
+extern const u8 _binary_u_bg_elf_end[];
+
+void shell_fd_quota_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[fdq] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fdq] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[fdq] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    u64 sz = (u64)_binary_u_bg_elf_end - (u64)_binary_u_bg_elf_start;
+    i32 pid = uproc_create("u_bg", _binary_u_bg_elf_start, sz);
+    if (pid < 0) {
+        console_puts("[fdq] create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    console_puts("[fdq] launched u_bg\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[fdq] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+void shell_fd_quota_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[fdq] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[fdq] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[fdq] QUOTA_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

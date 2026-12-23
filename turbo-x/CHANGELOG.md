@@ -1,5 +1,30 @@
 # XHG Turbo X 更新记录
 
+## V1.21 — 2026-12-23
+
+### per-process fd 配额（EMFILE）与 fd 号回收复用
+
+V1.20 遗留的「per-process fd 表满后应报 EMFILE 而非 ENOMEM、fd 号回收复用」本版补齐。此前 `vfs_alloc_fd` 扫完 16 个槽仍无空位时返回的是 `XHG_ENOMEM`（通用内存不足），语义上不准确——这是「打开文件数超过进程配额」，不是内存耗尽；同时关闭后槽位虽然会被扫描复用，但没有专门的压测验证「关掉 fd 3 再 open 能拿回 fd 3」。本版把表满错误改为 `XHG_EMFILE`（-11，too many open files），并新增配额压测程序验证 16 次 open 占满、第 17 次返回 EMFILE、关闭后槽位回收复用。
+
+- **`kernel/xhg.h`**：新增错误码 `XHG_EMFILE = -11`（too many open files）；版本升到 V1.21；声明 `shell_fd_quota_test()` / `shell_fd_quota_verify()`。
+- **`kernel/vfs.c`**：`vfs_alloc_fd` 表满时由 `XHG_ENOMEM` 改为 `XHG_EMFILE`，与 POSIX 语义一致（进程 fd 表耗尽，而非内存不足）。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_QUOTA` 测试分支 `shell_fd_quota_test()`：挂载磁盘 MFS、启动 u_bg，全部退出后 `shell_fd_quota_verify()` 跑 `dmfs_verify()` 与 `vfs_all_free()`，打印 `QUOTA_OK`。
+- **`kernel/user.c`**：`XHG_AUTO_FD_QUOTA` 加入 AUTO 桩列表，`user_exit_halt` 调用 `shell_fd_quota_verify()`。
+- **`kernel/main.c` / `build.sh`**：新增 `XHG_AUTO_FD_QUOTA` 分发、`floppy_fdquota.img` 构建分支与 `PROGS=u_bg` 嵌入列表。
+- **`user/u_bg.S`**：连续 open q.txt 16 次，断言返回 fd 1..16；第 17 次 open 必须返回 -11（EMFILE）；向 fd 1 写 1 字节让 q.txt 分配数据扇区（供 dmfs_verify 检查）；关闭 fd 3 后重新 open，断言复用为 fd 3；最后关闭 1..16 全部 fd 并 exit 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（默认镜像 `__bss_end` 67870720 < 0x4500000），默认 kernel.bin 35744 字节；FD_QUOTA 镜像 kernel.bin 21488 字节。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_QUOTA`：u_bg 打印 `BG: fd quota + reuse done`，exit=0，`QUOTA_OK`；第 17 次 open 正确返回 -11，关闭 fd 3 后重开拿回 fd 3。
+- 既有模式回归全部通过：FD_PERPROC（PERPROC_OK）、FD_LOCK（FDLOCK_OK）、DISK_CONCURRENT（CONCURRENT_OK）、DISK_MULTI（DISK_MULTI_OK）、DISK_DEFRAG（DISK_DEFRAG_OK）、DISK_UNLINK（DISK_UNLINK_OK）、DISK_USER（单轮写读回 persist OK）、SEM4（DESTROY_WIN）、SEM3（RETRY3_OK）、SEM2（RETRY_OK）、WAIT2（TIMEOUT_OK）、FAULT（exit=270）。
+
+### 尚未完成
+
+- 内核上下文 `kfds` 回退表与用户进程表的统一管理；fd 配额目前固定 16 槽，尚未做成可配置的每进程上限。
+- defrag 整文件读入 RAM 的单线程搬移未处理搬移中途掉电/崩溃的原子性；多进程并发写盘的真实多 CPU 与硬件回归（当前仅 TCG 单 CPU）。
+- 信号量跨通道公平性、销毁后再初始化与超时同时发生的更细竞态、SEM_DESTROY 与超时在同一 tick 的交错。
+
 ## V1.20 — 2026-12-23
 
 ### per-process fd 表隔离

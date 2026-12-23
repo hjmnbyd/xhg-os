@@ -32,7 +32,9 @@ static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
             return i + 1;
         }
     }
-    return XHG_ENOMEM;
+    /* V1.21: the per-process fd table is full; report EMFILE (too many open
+     * files) rather than a generic out-of-memory error. */
+    return XHG_EMFILE;
 }
 
 i32 vfs_open(const char *path, u32 flags)
