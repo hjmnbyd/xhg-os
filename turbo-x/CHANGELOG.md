@@ -1,5 +1,31 @@
 # XHG Turbo X 更新记录
 
+## V1.20 — 2026-12-23
+
+### per-process fd 表隔离
+
+V1.19 遗留的「fd 表仍是全局共享，进程间 fd 号复用隔离留待后续」本版补齐。此前所有进程共用 `vfs.c` 里一张全局 `fds[]`，fd 号是全局编号，一个进程打开 fd 1 后，另一个进程再 open 只能拿到 fd 2，进程之间无法各自使用 fd 1；V1.19 的 cli/sti 自旋锁只解决了并发分配的竞争，没有解决 fd 号命名空间共享的语义问题。本版把 fd 表搬进每个进程的 `struct uproc`，fd 号变为进程内局部编号，两个进程可以同时持有 fd 1 而互不冲突；进程退出时只清空自己的表，backing 文件保留在磁盘上。
+
+- **`kernel/xhg.h`**：`struct vfs_fd` 与 `VFS_MAX_FD=16` 从头文件移到公共声明；新增 `uproc_fd_table()`、`uproc_fd_verify_all()`、`uproc_fd_all_free()` 与 `shell_fd_perproc_test/verify()` 声明；版本升到 V1.20。
+- **`kernel/uproc.c`**：`struct uproc` 增加 `fds[VFS_MAX_FD]` 每进程表；`uproc_init`/`uproc_create` 初始化清空，`uproc_exit` 退出时清空本进程表（backing 文件不删）；新增 `uproc_fd_table()`（内核上下文返回 NULL）、`uproc_fd_verify_all()`（遍历所有进程表，校验已用槽 backing 合法且同表内无重复 backing）、`uproc_fd_all_free()`（所有进程表均为空）。
+- **`kernel/vfs.c`**：删除全局 `fds[]` 与 V1.19 的 cli/sti 自旋锁，改为 `current_table()` 取当前进程表（内核上下文回退到静态 `kfds`）；`open/read/write/close` 全部操作当前进程表；`vfs_verify`/`vfs_all_free` 委托 `uproc_fd_verify_all`/`uproc_fd_all_free` 遍历所有进程表再检查内核回退表。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_PERPROC` 测试分支 `shell_fd_perproc_test()`，挂载磁盘 MFS 后启动 u_ba..u_bf 六个进程，各自 open 自己的文件并断言返回 fd==1（局部编号），yield 交错后写 64/32 字节种子、close；u_be 额外探测非法 fd 99（CLOSE/READ 必须返回负 EINVAL）；`shell_fd_perproc_verify()` 在全部退出后跑 `dmfs_verify`、`vfs_verify`、`vfs_all_free` 并逐文件读回比对，打印 `PERPROC_OK`。
+- **`kernel/user.c`**：`XHG_AUTO_FD_PERPROC` 加入 AUTO 桩列表，`user_exit_halt` 调用 `shell_fd_perproc_verify()`。
+- **`kernel/main.c` / `build.sh`**：新增 `XHG_AUTO_FD_PERPROC` 分发、`floppy_fdperproc.img` 构建分支与 `u_ba..u_bf` 嵌入列表。
+- **`user/u_ba.S`..`u_bf.S`**：六个进程，open→断言 fd==1→yield→fwrite→close→exit 0；u_be 追加 fd 99 非法探测。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67887104 < 0x4500000），kernel.bin 46560 字节；默认镜像构建无警告。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_PERPROC`：六进程全部 exit=0，a/b/c/d/e/f 六文件逐文件读回一致，`PERPROC_OK`；连续 3 次全新空白盘复跑均通过，无偶发。
+- 既有模式回归全部通过：FD_LOCK（FDLOCK_OK）、DISK_CONCURRENT（CONCURRENT_OK）、DISK_MULTI（DISK_MULTI_OK）、DISK_DEFRAG（DISK_DEFRAG_OK）、DISK_UNLINK（DISK_UNLINK_OK）、DISK_USER（persist OK）、DISK（DISK_READ_OK）、SEM4（DESTROY_WIN）、SEM3（RETRY3_OK）、SEM2（RETRY_OK）、SEM（WOKEN）、WAIT2（TIMEOUT_OK）、WAIT（resumed after wake）、FAULT（exit=270）、TEST（preempt_switches=7）。
+
+### 尚未完成
+
+- defrag 整文件读入 RAM 的单线程搬移未处理搬移中途掉电/崩溃的原子性；多进程并发写盘的真实多 CPU 与硬件回归（当前仅 TCG 单 CPU）。
+- 信号量跨通道公平性、销毁后再初始化与超时同时发生的更细竞态、SEM_DESTROY 与超时在同一 tick 的交错。
+- per-process fd 表目前只在进程退出时清空，尚未做 fd 号回收复用的跨进程配额限制；内核上下文 `kfds` 回退表与用户进程表的统一管理留待后续。
+
 ## V1.19 — 2026-12-23
 
 ### 全局 fd 表加锁与并发 open/close 压测

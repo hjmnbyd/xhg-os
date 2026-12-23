@@ -83,6 +83,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_FD_LOCK)
     /* V1.19: global fd table lock + concurrent open/close stress. */
     shell_fd_lock_test();
+#elif defined(XHG_AUTO_FD_PERPROC)
+    /* V1.20: per-process fd table isolation regression. */
+    shell_fd_perproc_test();
 #else
     shell_run_line("help");
 #endif

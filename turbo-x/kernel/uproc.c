@@ -37,6 +37,9 @@ struct uproc {
     u64  wait_channel; /* V1.10: blocked wait channel, 0 = not waiting */
     u64  wait_seq;     /* V1.11: FIFO arrival order on the channel */
     u64  wait_deadline; /* V1.11: xhg_ticks deadline; 0 = infinite */
+    /* V1.20: per-process fd table. fd numbers are local to this process;
+     * two processes may both use fd 1 without colliding. */
+    struct vfs_fd fds[VFS_MAX_FD];
 };
 
 static struct uproc up[UPROC_MAX];
@@ -75,6 +78,11 @@ void uproc_init(void)
         xhg_strncpy(up[i].name, "uproc", sizeof(up[i].name));
         for (u32 r = 0; r < 22; r++)
             up[i].frame[r] = 0;
+        for (u32 f = 0; f < VFS_MAX_FD; f++) {
+            up[i].fds[f].used = 0;
+            up[i].fds[f].disk = 0;
+            up[i].fds[f].idx = 0;
+        }
     }
     up_current = -1;
     up_next_pid = 1;
@@ -128,6 +136,11 @@ i32 uproc_create(const char *name, const void *image, u64 size)
         up[i].wait_channel = 0;
         up[i].wait_seq = 0;
         up[i].wait_deadline = 0;
+        for (u32 f = 0; f < VFS_MAX_FD; f++) {
+            up[i].fds[f].used = 0;
+            up[i].fds[f].disk = 0;
+            up[i].fds[f].idx = 0;
+        }
 
         /* Build the initial ring-3 frame. */
         u64 *f = up[i].frame;
@@ -201,6 +214,13 @@ u64 uproc_exit(i32 code)
         return 0;
     up[up_current].exit_code = code;
     up[up_current].state = UPROC_EXITED;
+    /* V1.20: close all fds owned by the exiting process; backing files stay on
+     * disk, only the per-process table is cleared. */
+    for (u32 f = 0; f < VFS_MAX_FD; f++) {
+        up[up_current].fds[f].used = 0;
+        up[up_current].fds[f].disk = 0;
+        up[up_current].fds[f].idx = 0;
+    }
 
     i32 next = uproc_pick_next();
     if (next < 0) {
@@ -340,6 +360,50 @@ i32 uproc_current_pid(void)
     if (up_current < 0)
         return 0;
     return (i32)up[up_current].pid;
+}
+
+/* V1.20: current process's per-process fd table, or NULL in kernel context. */
+struct vfs_fd *uproc_fd_table(void)
+{
+    if (up_current < 0)
+        return 0;
+    return up[up_current].fds;
+}
+
+/* V1.20: validate every process's fd table: used slots carry a legal backing
+ * and no two slots in the same table share the same backing. */
+i32 uproc_fd_verify_all(void)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        for (u32 f = 0; f < VFS_MAX_FD; f++) {
+            struct vfs_fd *e = &up[i].fds[f];
+            if (!e->used)
+                continue;
+            if (e->disk != 0 && e->disk != 1)
+                return XHG_EIO;
+            if (e->idx < 0)
+                return XHG_EIO;
+            for (u32 g = f + 1; g < VFS_MAX_FD; g++) {
+                if (up[i].fds[g].used &&
+                    up[i].fds[g].disk == e->disk &&
+                    up[i].fds[g].idx == e->idx)
+                    return XHG_EIO;
+            }
+        }
+    }
+    return XHG_OK;
+}
+
+/* V1.20: every process's fd table is empty (no leaked fd after exit). */
+i32 uproc_fd_all_free(void)
+{
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        for (u32 f = 0; f < VFS_MAX_FD; f++) {
+            if (up[i].fds[f].used)
+                return XHG_EIO;
+        }
+    }
+    return XHG_OK;
 }
 
 i32 uproc_is_running(void)

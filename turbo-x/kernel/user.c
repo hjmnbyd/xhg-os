@@ -41,6 +41,11 @@ void user_exit_halt(void)
      * read p1..p6 back and check the fd table is free. */
     shell_fd_lock_verify();
 #endif
+#ifdef XHG_AUTO_FD_PERPROC
+    /* V1.20: after all per-process fd isolation processes exit, verify disk
+     * files and check every per-process table is free. */
+    shell_fd_perproc_verify();
+#endif
     for (;;)
         asm volatile("hlt");
 }
@@ -53,7 +58,7 @@ void user_exit_halt(void)
     defined(XHG_AUTO_DISK_USER_VERIFY) || defined(XHG_AUTO_WAIT) || \
     defined(XHG_AUTO_WAIT2) || defined(XHG_AUTO_SEM) || defined(XHG_AUTO_SEM2) || \
     defined(XHG_AUTO_SEM3) || defined(XHG_AUTO_SEM4) || defined(XHG_AUTO_DISK_CONCURRENT) || \
-    defined(XHG_AUTO_FD_LOCK)
+    defined(XHG_AUTO_FD_LOCK) || defined(XHG_AUTO_FD_PERPROC)
 void user_launch(void) { /* AUTO harness owns launch */ }
 #else
 /* Embedded user ELF blobs produced by objcopy in build.sh. */

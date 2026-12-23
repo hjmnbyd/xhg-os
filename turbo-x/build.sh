@@ -68,6 +68,9 @@ elif [ "${XHG_AUTO_DISK_CONCURRENT:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_FD_LOCK:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_FD_LOCK"
     IMG_NAME="floppy_fdlock.img"
+elif [ "${XHG_AUTO_FD_PERPROC:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_FD_PERPROC"
+    IMG_NAME="floppy_fdperproc.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 
@@ -78,6 +81,8 @@ if [ "${XHG_AUTO_DISK_CONCURRENT:-0}" = "1" ]; then
     PROGS="u_an u_ao u_ap u_aq u_ar u_as"
 elif [ "${XHG_AUTO_FD_LOCK:-0}" = "1" ]; then
     PROGS="u_at u_au u_av u_aw u_ax u_ay"
+elif [ "${XHG_AUTO_FD_PERPROC:-0}" = "1" ]; then
+    PROGS="u_ba u_bb u_bc u_bd u_be u_bf"
 elif [ "${XHG_AUTO_SEM4:-0}" = "1" ]; then
     PROGS="u_ah u_ai u_aj u_ak u_al u_am"
 elif [ "${XHG_AUTO_SEM3:-0}" = "1" ]; then

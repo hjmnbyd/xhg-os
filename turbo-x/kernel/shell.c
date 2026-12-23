@@ -1432,6 +1432,134 @@ void shell_fd_lock_verify(void)
 }
 #endif
 
+/* V1.20: per-process fd table isolation regression. Mounts the disk MFS,
+ * launches u_ba..u_bf. Each process opens its own file and asserts fd==1
+ * (fd numbers are local to the process), yields to interleave, writes, and
+ * closes; u_be additionally probes an invalid fd (close/read of fd 99 must
+ * return EINVAL). After all exit, shell_fd_perproc_verify() checks the disk
+ * bitmap, reads a/b/c back against seeds and confirms all tables are free. */
+#ifdef XHG_AUTO_FD_PERPROC
+extern const u8 _binary_u_ba_elf_start[];
+extern const u8 _binary_u_ba_elf_end[];
+extern const u8 _binary_u_bb_elf_start[];
+extern const u8 _binary_u_bb_elf_end[];
+extern const u8 _binary_u_bc_elf_start[];
+extern const u8 _binary_u_bc_elf_end[];
+extern const u8 _binary_u_bd_elf_start[];
+extern const u8 _binary_u_bd_elf_end[];
+extern const u8 _binary_u_be_elf_start[];
+extern const u8 _binary_u_be_elf_end[];
+extern const u8 _binary_u_bf_elf_start[];
+extern const u8 _binary_u_bf_elf_end[];
+
+void shell_fd_perproc_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[fdpp] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fdpp] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[fdpp] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[6] = {
+        { "u_ba", _binary_u_ba_elf_start, _binary_u_ba_elf_end },
+        { "u_bb", _binary_u_bb_elf_start, _binary_u_bb_elf_end },
+        { "u_bc", _binary_u_bc_elf_start, _binary_u_bc_elf_end },
+        { "u_bd", _binary_u_bd_elf_start, _binary_u_bd_elf_end },
+        { "u_be", _binary_u_be_elf_start, _binary_u_be_elf_end },
+        { "u_bf", _binary_u_bf_elf_start, _binary_u_bf_elf_end },
+    };
+    for (int k = 0; k < 6; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[fdpp] create failed: ");
+            console_puts(procs[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[fdpp] launched u_ba..u_bf\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[fdpp] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+void shell_fd_perproc_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[fdpp] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_verify() != XHG_OK) {
+        console_puts("[fdpp] FD_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[fdpp] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    struct { const char *name; u32 len; u8 seed; } files[6] = {
+        { "a.txt", 64, 'A' },
+        { "b.txt", 64, 'B' },
+        { "c.txt", 64, 'C' },
+        { "d.txt", 64, 'D' },
+        { "e.txt", 32, 'E' },
+        { "f.txt", 32, 'F' },
+    };
+    static char crbuf[1024];
+    for (int k = 0; k < 6; k++) {
+        i32 idx = dmfs_lookup(files[k].name);
+        if (idx < 0) {
+            console_puts("[fdpp] missing ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < sizeof(crbuf); i++) crbuf[i] = 0;
+        i32 r = dmfs_read(idx, crbuf, files[k].len);
+        if (r != (i32)files[k].len) {
+            console_puts("[fdpp] read len fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < files[k].len; i++) {
+            if (crbuf[i] != (char)files[k].seed) {
+                console_puts("[fdpp] mismatch: ");
+                console_puts(files[k].name);
+                console_puts(" i=");
+                print_dec((u64)i);
+                console_puts("\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+        console_puts("[fdpp] ");
+        console_puts(files[k].name);
+        console_puts(" ok\n");
+    }
+    console_puts("[fdpp] PERPROC_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

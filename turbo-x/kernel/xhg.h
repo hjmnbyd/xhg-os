@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 19
-#define XHG_VERSION_STRING "XHG Turbo X V1.19"
+#define XHG_VERSION_MINOR 20
+#define XHG_VERSION_STRING "XHG Turbo X V1.20"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -177,13 +177,24 @@ i32  task_exit_code_by_pid(i32 pid);
 void xhg_switch_full(u64 *old_rsp, u64 new_rsp);
 
 /* mfs.c / vfs.c */
+#define VFS_MAX_FD 16
+
+/* V1.20: per-process fd entry. Each user process owns its own table; fd
+ * numbers are local to the process, so two processes may both use fd 1. */
+struct vfs_fd {
+    int used;
+    int disk;   /* 1 = disk MFS (dmfs), 0 = in-memory MFS */
+    i32 idx;    /* index into the backing MFS */
+};
+
 i32  vfs_open(const char *path, u32 flags);
 i32  vfs_read(i32 fd, void *buf, u64 len);
 i32  vfs_write(i32 fd, const void *buf, u64 len);
 i32  vfs_close(i32 fd);
 i32  vfs_unlink(const char *path);
 void vfs_list(void);
-/* V1.19: fd table consistency and leak checks. */
+/* V1.19: fd table consistency and leak checks. V1.20: iterate all per-process
+ * tables (and the kernel fallback table). */
 i32  vfs_verify(void);
 i32  vfs_all_free(void);
 i32  mfs_unlink(const char *path);
@@ -227,6 +238,9 @@ void shell_disk_concurrent_verify(void);
 /* V1.19: global fd table lock + concurrent open/close stress harnesses. */
 void shell_fd_lock_test(void);
 void shell_fd_lock_verify(void);
+/* V1.20: per-process fd table isolation harnesses. */
+void shell_fd_perproc_test(void);
+void shell_fd_perproc_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);
@@ -259,6 +273,11 @@ void uproc_list(void);
 /* V1.4: per-process exit code lookup and full code dump for the fault test. */
 i32  uproc_exit_code_by_pid(i32 pid);
 void uproc_dump_codes(void);
+/* V1.20: current process's per-process fd table (NULL in kernel context). */
+struct vfs_fd *uproc_fd_table(void);
+/* V1.20: verify every process's fd table and check all tables are empty. */
+i32  uproc_fd_verify_all(void);
+i32  uproc_fd_all_free(void);
 
 /* sem.c — V1.12 counting semaphores.
  * SEM_INIT(id, initial) sets the token count; SEM_WAIT(id, timeout) consumes
