@@ -80,6 +80,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_DISK_CONCURRENT)
     /* V1.18: multi-process concurrent disk write + MFS lock regression. */
     shell_disk_concurrent_test();
+#elif defined(XHG_AUTO_FD_LOCK)
+    /* V1.19: global fd table lock + concurrent open/close stress. */
+    shell_fd_lock_test();
 #else
     shell_run_line("help");
 #endif

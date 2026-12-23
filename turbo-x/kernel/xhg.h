@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 18
-#define XHG_VERSION_STRING "XHG Turbo X V1.18"
+#define XHG_VERSION_MINOR 19
+#define XHG_VERSION_STRING "XHG Turbo X V1.19"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -183,6 +183,9 @@ i32  vfs_write(i32 fd, const void *buf, u64 len);
 i32  vfs_close(i32 fd);
 i32  vfs_unlink(const char *path);
 void vfs_list(void);
+/* V1.19: fd table consistency and leak checks. */
+i32  vfs_verify(void);
+i32  vfs_all_free(void);
 i32  mfs_unlink(const char *path);
 
 /* ata.c — V1.5 ATA PIO driver (LBA28, master on a given base). */
@@ -221,6 +224,9 @@ void shell_disk_defrag_test(void);
 /* V1.18: multi-process concurrent disk write + MFS lock harnesses. */
 void shell_disk_concurrent_test(void);
 void shell_disk_concurrent_verify(void);
+/* V1.19: global fd table lock + concurrent open/close stress harnesses. */
+void shell_fd_lock_test(void);
+void shell_fd_lock_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);

@@ -1303,6 +1303,135 @@ void shell_disk_concurrent_verify(void)
 }
 #endif
 
+/* V1.19: global fd table lock regression. Mounts the disk MFS, launches
+ * u_at..u_ay which each open pN.txt O_CREAT|O_WRONLY, yield to interleave,
+ * write a seeded payload, close, reopen O_RDONLY, read back, close and exit.
+ * After all processes exit, shell_fd_lock_verify() runs dmfs_verify, reads
+ * each file back against its seed, checks fd table consistency and that no
+ * fd slot leaked. Only compiled into XHG_AUTO_FD_LOCK. */
+#ifdef XHG_AUTO_FD_LOCK
+extern const u8 _binary_u_at_elf_start[];
+extern const u8 _binary_u_at_elf_end[];
+extern const u8 _binary_u_au_elf_start[];
+extern const u8 _binary_u_au_elf_end[];
+extern const u8 _binary_u_av_elf_start[];
+extern const u8 _binary_u_av_elf_end[];
+extern const u8 _binary_u_aw_elf_start[];
+extern const u8 _binary_u_aw_elf_end[];
+extern const u8 _binary_u_ax_elf_start[];
+extern const u8 _binary_u_ax_elf_end[];
+extern const u8 _binary_u_ay_elf_start[];
+extern const u8 _binary_u_ay_elf_end[];
+
+void shell_fd_lock_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[fdlock] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fdlock] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[fdlock] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[6] = {
+        { "u_at", _binary_u_at_elf_start, _binary_u_at_elf_end },
+        { "u_au", _binary_u_au_elf_start, _binary_u_au_elf_end },
+        { "u_av", _binary_u_av_elf_start, _binary_u_av_elf_end },
+        { "u_aw", _binary_u_aw_elf_start, _binary_u_aw_elf_end },
+        { "u_ax", _binary_u_ax_elf_start, _binary_u_ax_elf_end },
+        { "u_ay", _binary_u_ay_elf_start, _binary_u_ay_elf_end },
+    };
+    for (int k = 0; k < 6; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[fdlock] create failed: ");
+            console_puts(procs[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[fdlock] launched u_at..u_ay\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[fdlock] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+/* Called from user_exit_halt after all six processes exited. */
+void shell_fd_lock_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[fdlock] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_verify() != XHG_OK) {
+        console_puts("[fdlock] FD_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[fdlock] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    struct { const char *name; u32 len; u8 seed; } files[6] = {
+        { "p1.txt", 64, 'A' },
+        { "p2.txt", 64, 'B' },
+        { "p3.txt", 64, 'C' },
+        { "p4.txt", 64, 'D' },
+        { "p5.txt", 64, 'E' },
+        { "p6.txt", 64, 'F' },
+    };
+    static char crbuf[1024];
+    for (int k = 0; k < 6; k++) {
+        i32 idx = dmfs_lookup(files[k].name);
+        if (idx < 0) {
+            console_puts("[fdlock] missing ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < sizeof(crbuf); i++) crbuf[i] = 0;
+        i32 r = dmfs_read(idx, crbuf, files[k].len);
+        if (r != (i32)files[k].len) {
+            console_puts("[fdlock] read len fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < files[k].len; i++) {
+            if (crbuf[i] != (char)files[k].seed) {
+                console_puts("[fdlock] mismatch: ");
+                console_puts(files[k].name);
+                console_puts(" i=");
+                print_dec((u64)i);
+                console_puts("\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+        console_puts("[fdlock] ");
+        console_puts(files[k].name);
+        console_puts(" ok\n");
+    }
+    console_puts("[fdlock] FDLOCK_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

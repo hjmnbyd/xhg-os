@@ -1,5 +1,29 @@
 # XHG Turbo X 更新记录
 
+## V1.19 — 2026-12-23
+
+### 全局 fd 表加锁与并发 open/close 压测
+
+V1.18 遗留的「全局 fd 表（`vfs.c` 的 `fds[]`）分配/释放尚未加锁，极端 tick 抢占下 fd 表竞争」本版补齐。此前 `vfs_alloc_fd` 扫描空闲槽并置位之间没有临界区，tick 抢占可能在扫描中途切走，导致两个进程拿到同一个 fd 槽；`vfs_close` 清槽与 `vfs_read/vfs_write` 取槽也存在同样的交错窗口。本版给 fd 表加 cli/sti 自旋锁，把「扫描→置位」「取槽快照」「清槽」包成原子临界区。
+
+- **`kernel/vfs.c`**：新增 `vfs_lock()/vfs_unlock()`（cli 关中断 + 自旋等待，解锁 sti）；`vfs_alloc_fd` 在临界区内扫描并置位，`vfs_read/vfs_write` 在锁内快照 `disk/idx` 后释放再走底层读写，`vfs_close` 在锁内清槽。新增 `vfs_verify()`（已用槽的 backing 合法、无两个槽共享同一 backing）与 `vfs_all_free()`（所有槽已释放、无泄漏）。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_LOCK` 测试分支 `shell_fd_lock_test()`，启动 u_at..u_ay 六个进程，各自 open p1..p6.txt（O_CREAT|O_WRONLY）后 yield 交错，写 64 字节种子载荷，close 后重新 O_RDONLY 打开读回，再 close 退出；`shell_fd_lock_verify()` 在全部退出后跑 `dmfs_verify`、`vfs_verify`、`vfs_all_free` 并逐文件读回比对。
+- **`kernel/user.c`**：`XHG_AUTO_FD_LOCK` 加入 AUTO 桩列表，`user_exit_halt` 调用 `shell_fd_lock_verify()`。
+- **`kernel/main.c` / `kernel/xhg.h` / `build.sh`**：新增 `XHG_AUTO_FD_LOCK` 分发、函数声明、版本升到 V1.19、`floppy_fdlock.img` 构建分支与 `u_at..u_ay` 嵌入列表。
+- **`user/u_at.S`..`u_ay.S`**：六个并发 open/close 进程，open→yield→fwrite→close→reopen→read→close→exit 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67883008 < 0x4500000），kernel.bin 46968 字节。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_LOCK`：六进程全部 exit=0，`p1..p6.txt` 逐文件读回一致，`FDLOCK_OK`；连续 3 次全新空白盘复跑均通过，无偶发。
+- 既有模式回归全部 exit=0：DISK_CONCURRENT（CONCURRENT_OK）、DISK_MULTI（DISK_MULTI_OK）、DISK_DEFRAG（DISK_DEFRAG_OK）、DISK_UNLINK（DISK_UNLINK_OK）、DISK_USER（persist OK）、DISK（DISK_READ_OK）、SEM4（DESTROY_WIN）、SEM3（RETRY3_OK）、SEM2（RETRY_OK）、SEM（WOKEN）、WAIT2（TIMEOUT_OK）、WAIT（resumed after wake）、FAULT（exit=270）、TEST（preempt_switches=7）；默认镜像启动显示 V1.19 并进入 Shell。
+
+### 尚未完成
+
+- defrag 整文件读入 RAM 的单线程搬移未处理搬移中途掉电/崩溃的原子性；多进程并发写盘的真实多 CPU 与硬件回归（当前仅 TCG 单 CPU）。
+- 信号量跨通道公平性、销毁后再初始化与超时同时发生的更细竞态、SEM_DESTROY 与超时在同一 tick 的交错。
+- fd 表目前仍是全局共享（无 per-process fd 表），进程间 fd 号复用的隔离留待后续。
+
 ## V1.18 — 2026-12-23
 
 ### 多进程同时写盘的真正并发分配与磁盘 MFS 锁

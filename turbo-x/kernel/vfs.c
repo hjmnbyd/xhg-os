@@ -22,16 +22,36 @@ struct vfs_fd {
 
 static struct vfs_fd fds[VFS_MAX_FD];
 
+/* V1.19: fd table spinlock. vfs_alloc_fd scans for a free slot and marks it;
+ * a tick preempting between scan and mark could hand the same slot to two
+ * processes. cli/sti makes scan+mark atomic; read/write/close snapshot or
+ * clear the slot under the same lock. */
+static volatile int vfs_lock_held = 0;
+static void vfs_lock(void)
+{
+    asm volatile("cli");
+    while (vfs_lock_held) { }
+    vfs_lock_held = 1;
+}
+static void vfs_unlock(void)
+{
+    vfs_lock_held = 0;
+    asm volatile("sti");
+}
+
 static i32 vfs_alloc_fd(int disk, i32 idx)
 {
+    vfs_lock();
     for (int i = 0; i < VFS_MAX_FD; i++) {
         if (!fds[i].used) {
             fds[i].used = 1;
             fds[i].disk = disk;
             fds[i].idx = idx;
+            vfs_unlock();
             return i + 1;
         }
     }
+    vfs_unlock();
     return XHG_ENOMEM;
 }
 
@@ -71,36 +91,93 @@ i32 vfs_read(i32 fd, void *buf, u64 len)
 {
     if (fd <= 0 || fd > VFS_MAX_FD)
         return XHG_EINVAL;
+    vfs_lock();
     struct vfs_fd *f = &fds[fd - 1];
-    if (!f->used)
+    if (!f->used) {
+        vfs_unlock();
         return XHG_EINVAL;
-    if (f->disk)
-        return dmfs_read(f->idx, buf, len);
-    return mfs_read(f->idx, buf, len);
+    }
+    int disk = f->disk;
+    i32 idx = f->idx;
+    vfs_unlock();
+    if (disk)
+        return dmfs_read(idx, buf, len);
+    return mfs_read(idx, buf, len);
 }
 
 i32 vfs_write(i32 fd, const void *buf, u64 len)
 {
     if (fd <= 0 || fd > VFS_MAX_FD)
         return XHG_EINVAL;
+    vfs_lock();
     struct vfs_fd *f = &fds[fd - 1];
-    if (!f->used)
+    if (!f->used) {
+        vfs_unlock();
         return XHG_EINVAL;
-    if (f->disk)
-        return dmfs_write(f->idx, buf, len);
-    return mfs_write(f->idx, buf, len);
+    }
+    int disk = f->disk;
+    i32 idx = f->idx;
+    vfs_unlock();
+    if (disk)
+        return dmfs_write(idx, buf, len);
+    return mfs_write(idx, buf, len);
 }
 
 i32 vfs_close(i32 fd)
 {
     if (fd <= 0 || fd > VFS_MAX_FD)
         return XHG_EINVAL;
+    vfs_lock();
     struct vfs_fd *f = &fds[fd - 1];
-    if (!f->used)
+    if (!f->used) {
+        vfs_unlock();
         return XHG_EINVAL;
+    }
     f->used = 0;
     f->disk = 0;
     f->idx = 0;
+    vfs_unlock();
+    return XHG_OK;
+}
+
+/* V1.19: fd table consistency check. Used slots must carry a valid backing
+ * (disk 0/1, idx >= 0) and no two used slots may share the same backing. */
+i32 vfs_verify(void)
+{
+    vfs_lock();
+    for (int i = 0; i < VFS_MAX_FD; i++) {
+        if (!fds[i].used)
+            continue;
+        if (fds[i].disk != 0 && fds[i].disk != 1) {
+            vfs_unlock();
+            return XHG_EIO;
+        }
+        if (fds[i].idx < 0) {
+            vfs_unlock();
+            return XHG_EIO;
+        }
+        for (int j = i + 1; j < VFS_MAX_FD; j++) {
+            if (fds[j].used && fds[j].disk == fds[i].disk && fds[j].idx == fds[i].idx) {
+                vfs_unlock();
+                return XHG_EIO;
+            }
+        }
+    }
+    vfs_unlock();
+    return XHG_OK;
+}
+
+/* V1.19: return XHG_OK only when every fd slot is free (no leaked fd). */
+i32 vfs_all_free(void)
+{
+    vfs_lock();
+    for (int i = 0; i < VFS_MAX_FD; i++) {
+        if (fds[i].used) {
+            vfs_unlock();
+            return XHG_EIO;
+        }
+    }
+    vfs_unlock();
     return XHG_OK;
 }
 
