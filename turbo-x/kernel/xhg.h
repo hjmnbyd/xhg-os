@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 17
-#define XHG_VERSION_STRING "XHG Turbo X V1.17"
+#define XHG_VERSION_MINOR 18
+#define XHG_VERSION_STRING "XHG Turbo X V1.18"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -218,6 +218,9 @@ void shell_disk_unlink_verify(void);
 void shell_disk_multi_test(void);
 /* V1.16: defrag compaction and tail free-space coalescing. */
 void shell_disk_defrag_test(void);
+/* V1.18: multi-process concurrent disk write + MFS lock harnesses. */
+void shell_disk_concurrent_test(void);
+void shell_disk_concurrent_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);

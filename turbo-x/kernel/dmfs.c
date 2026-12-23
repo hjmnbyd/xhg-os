@@ -49,6 +49,24 @@ static u32 dmfs_next_free;
 static int dmfs_mounted;
 static u8 sector_buf[512] __attribute__((aligned(4)));
 
+/* V1.18: MFS mutation lock. On single-CPU TCG the tick IRQ can preempt a
+ * syscall mid-allocation; cli/sti makes the create/write/unlink/defrag
+ * critical section atomic against preemption so two user processes cannot
+ * interleave bitmap/directory updates. The lock is non-reentrant; internal
+ * helpers (alloc_run/free_run) are called only from within a locked section. */
+static volatile int dmfs_lock_held = 0;
+static void dmfs_lock(void)
+{
+    asm volatile("cli");
+    while (dmfs_lock_held) { }
+    dmfs_lock_held = 1;
+}
+static void dmfs_unlock(void)
+{
+    dmfs_lock_held = 0;
+    asm volatile("sti");
+}
+
 /* ---- free-sector bitmap ---- */
 
 static u32 bm_max_bits(void)
@@ -202,9 +220,12 @@ i32 dmfs_create(const char *name)
 {
     if (!name || xhg_strlen(name) == 0)
         return XHG_EINVAL;
+    dmfs_lock();
     i32 idx = dmfs_lookup(name);
-    if (idx >= 0)
+    if (idx >= 0) {
+        dmfs_unlock();
         return idx;
+    }
     for (u32 i = 0; i < DMFS_MAX_FILES; i++) {
         if (!dir[i].used) {
             xhg_strncpy(dir[i].name, name, sizeof(dir[i].name));
@@ -213,9 +234,11 @@ i32 dmfs_create(const char *name)
             dir[i].used = 1;
             dmfs_flush_dir();
             dmfs_flush_sb();
+            dmfs_unlock();
             return (i32)i;
         }
     }
+    dmfs_unlock();
     return XHG_ERANGE;
 }
 
@@ -226,6 +249,7 @@ i32 dmfs_write(i32 idx, const void *buf, u64 len)
     if (len > 4096)
         return XHG_ERANGE;
 
+    dmfs_lock();
     u32 sectors = (u32)((len + 511) / 512);
     if (sectors == 0)
         sectors = 1;
@@ -233,8 +257,10 @@ i32 dmfs_write(i32 idx, const void *buf, u64 len)
     /* Rewrite: allocate the new run first so a failed allocation keeps the
      * old data intact; only then free the old run. */
     i32 new_start = dmfs_alloc_run(sectors);
-    if (new_start < 0)
+    if (new_start < 0) {
+        dmfs_unlock();
         return XHG_ENOMEM;
+    }
     if (dir[idx].start != 0) {
         u32 old_sectors = (dir[idx].size + 511) / 512;
         dmfs_free_run(dir[idx].start, old_sectors);
@@ -249,14 +275,17 @@ i32 dmfs_write(i32 idx, const void *buf, u64 len)
         xhg_memcpy(sector_buf, (const u8 *)buf + off, chunk);
         if (chunk < 512)
             for (u64 k = chunk; k < 512; k++) sector_buf[k] = 0;
-        if (ata_write_sectors(dir[idx].start + (u32)(off / 512), 1, sector_buf) != XHG_OK)
+        if (ata_write_sectors(dir[idx].start + (u32)(off / 512), 1, sector_buf) != XHG_OK) {
+            dmfs_unlock();
             return XHG_EIO;
+        }
         off += chunk;
     }
     dir[idx].size = (u32)len;
     dmfs_flush_dir();
     dmfs_flush_bitmap();
     dmfs_flush_sb();
+    dmfs_unlock();
     return (i32)len;
 }
 
@@ -287,6 +316,7 @@ i32 dmfs_unlink(i32 idx)
 {
     if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used)
         return XHG_ENOENT;
+    dmfs_lock();
     if (dir[idx].start != 0) {
         u32 sectors = (dir[idx].size + 511) / 512;
         dmfs_free_run(dir[idx].start, sectors);
@@ -298,6 +328,7 @@ i32 dmfs_unlink(i32 idx)
     dmfs_flush_dir();
     dmfs_flush_bitmap();
     dmfs_flush_sb();
+    dmfs_unlock();
     return XHG_OK;
 }
 
@@ -409,6 +440,7 @@ i32 dmfs_verify(void)
  * XHG_OK or XHG_EIO on a disk error. */
 i32 dmfs_defrag(void)
 {
+    dmfs_lock();
     i32 order[DMFS_MAX_FILES];
     u32 n = 0;
     for (u32 i = 0; i < DMFS_MAX_FILES; i++) {
@@ -435,13 +467,17 @@ i32 dmfs_defrag(void)
             sectors = 1;
         /* Read the whole file into RAM before touching its old run. */
         for (u32 s = 0; s < sectors; s++) {
-            if (ata_read_sectors(dir[idx].start + s, 1, defrag_buf + s * 512) != XHG_OK)
+            if (ata_read_sectors(dir[idx].start + s, 1, defrag_buf + s * 512) != XHG_OK) {
+                dmfs_unlock();
                 return XHG_EIO;
+            }
         }
         dmfs_free_run(dir[idx].start, sectors);
         for (u32 s = 0; s < sectors; s++) {
-            if (ata_write_sectors(cursor + s, 1, defrag_buf + s * 512) != XHG_OK)
+            if (ata_write_sectors(cursor + s, 1, defrag_buf + s * 512) != XHG_OK) {
+                dmfs_unlock();
                 return XHG_EIO;
+            }
         }
         dir[idx].start = cursor;
         cursor += sectors;
@@ -462,5 +498,6 @@ i32 dmfs_defrag(void)
     dmfs_flush_dir();
     dmfs_flush_bitmap();
     dmfs_flush_sb();
+    dmfs_unlock();
     return XHG_OK;
 }

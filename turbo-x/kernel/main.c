@@ -77,6 +77,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_DISK_DEFRAG)
     /* V1.16: defrag compaction and tail free-space coalescing. */
     shell_disk_defrag_test();
+#elif defined(XHG_AUTO_DISK_CONCURRENT)
+    /* V1.18: multi-process concurrent disk write + MFS lock regression. */
+    shell_disk_concurrent_test();
 #else
     shell_run_line("help");
 #endif

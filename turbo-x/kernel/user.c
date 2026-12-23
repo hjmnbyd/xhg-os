@@ -31,6 +31,11 @@ void user_exit_halt(void)
     /* V1.4: dump per-process exit codes so the fault auto-test can verify the
      * killed probe's fault code alongside the companion's normal exit. */
     uproc_dump_codes();
+#ifdef XHG_AUTO_DISK_CONCURRENT
+    /* V1.18: after all concurrent writers exit, verify the disk MFS bitmap and
+     * read each c1..c6 file back against its seed pattern. */
+    shell_disk_concurrent_verify();
+#endif
     for (;;)
         asm volatile("hlt");
 }
@@ -42,7 +47,7 @@ void user_exit_halt(void)
     defined(XHG_AUTO_DISK_UNLINK_VERIFY) || defined(XHG_AUTO_DISK_USER) || \
     defined(XHG_AUTO_DISK_USER_VERIFY) || defined(XHG_AUTO_WAIT) || \
     defined(XHG_AUTO_WAIT2) || defined(XHG_AUTO_SEM) || defined(XHG_AUTO_SEM2) || \
-    defined(XHG_AUTO_SEM3) || defined(XHG_AUTO_SEM4)
+    defined(XHG_AUTO_SEM3) || defined(XHG_AUTO_SEM4) || defined(XHG_AUTO_DISK_CONCURRENT)
 void user_launch(void) { /* AUTO harness owns launch */ }
 #else
 /* Embedded user ELF blobs produced by objcopy in build.sh. */

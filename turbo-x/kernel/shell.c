@@ -1181,6 +1181,128 @@ void shell_sem4_test(void)
 }
 #endif
 
+/* V1.18: multi-process concurrent disk write + MFS lock regression.
+ * Mounts the disk MFS, launches u_an..u_as which each open c1..c6.txt with
+ * O_CREAT|O_WRONLY, yield after open to interleave, fill a seeded payload,
+ * FWRITE it, close and exit 0. After all processes exit, user_exit_halt calls
+ * shell_disk_concurrent_verify() which runs dmfs_verify and reads every file
+ * back against its seed pattern. Only compiled into XHG_AUTO_DISK_CONCURRENT. */
+#ifdef XHG_AUTO_DISK_CONCURRENT
+extern const u8 _binary_u_an_elf_start[];
+extern const u8 _binary_u_an_elf_end[];
+extern const u8 _binary_u_ao_elf_start[];
+extern const u8 _binary_u_ao_elf_end[];
+extern const u8 _binary_u_ap_elf_start[];
+extern const u8 _binary_u_ap_elf_end[];
+extern const u8 _binary_u_aq_elf_start[];
+extern const u8 _binary_u_aq_elf_end[];
+extern const u8 _binary_u_ar_elf_start[];
+extern const u8 _binary_u_ar_elf_end[];
+extern const u8 _binary_u_as_elf_start[];
+extern const u8 _binary_u_as_elf_end[];
+
+void shell_disk_concurrent_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[concurrent] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[concurrent] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[concurrent] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[6] = {
+        { "u_an", _binary_u_an_elf_start, _binary_u_an_elf_end },
+        { "u_ao", _binary_u_ao_elf_start, _binary_u_ao_elf_end },
+        { "u_ap", _binary_u_ap_elf_start, _binary_u_ap_elf_end },
+        { "u_aq", _binary_u_aq_elf_start, _binary_u_aq_elf_end },
+        { "u_ar", _binary_u_ar_elf_start, _binary_u_ar_elf_end },
+        { "u_as", _binary_u_as_elf_start, _binary_u_as_elf_end },
+    };
+    for (int k = 0; k < 6; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[concurrent] create failed: ");
+            console_puts(procs[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[concurrent] launched u_an..u_as\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[concurrent] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+/* Called from user_exit_halt after all six processes exited. Verifies the
+ * bitmap/directory consistency and reads each file back against its seed. */
+void shell_disk_concurrent_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[concurrent] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    struct { const char *name; u32 len; u8 seed; } files[6] = {
+        { "c1.txt", 64,   'A' },
+        { "c2.txt", 128,  'B' },
+        { "c3.txt", 256,  'C' },
+        { "c4.txt", 512,  'D' },
+        { "c5.txt", 1000, 'E' },
+        { "c6.txt", 300,  'F' },
+    };
+    static char crbuf[1024];
+    for (int k = 0; k < 6; k++) {
+        i32 idx = dmfs_lookup(files[k].name);
+        if (idx < 0) {
+            console_puts("[concurrent] missing ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < sizeof(crbuf); i++) crbuf[i] = 0;
+        i32 r = dmfs_read(idx, crbuf, files[k].len);
+        if (r != (i32)files[k].len) {
+            console_puts("[concurrent] read len fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < files[k].len; i++) {
+            if (crbuf[i] != (char)files[k].seed) {
+                console_puts("[concurrent] mismatch: ");
+                console_puts(files[k].name);
+                console_puts(" i=");
+                print_dec((u64)i);
+                console_puts("\n");
+                for (;;) asm volatile("hlt");
+            }
+        }
+        console_puts("[concurrent] ");
+        console_puts(files[k].name);
+        console_puts(" ok\n");
+    }
+    console_puts("[concurrent] CONCURRENT_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

@@ -1,5 +1,29 @@
 # XHG Turbo X 更新记录
 
+## V1.18 — 2026-12-23
+
+### 多进程同时写盘的真正并发分配与磁盘 MFS 锁
+
+V1.17 遗留的「多进程同时写盘的真正并发分配（当前为单线程顺序创建）」本版补齐。此前 `dmfs_create/dmfs_write/dmfs_unlink/dmfs_defrag` 的位图与目录更新没有临界区保护，tick 抢占可能在一次分配中途切走，导致两个进程交错改写位图/目录。本版给磁盘 MFS 的所有写操作加了 cli/sti 自旋锁，把「查目录→分配扇区→写数据→刷目录/位图/超级块」包成原子临界区，单 CPU TCG 下抢占不会再穿插进分配过程。
+
+- **`kernel/dmfs.c`**：新增 `dmfs_lock()/dmfs_unlock()`（cli 关中断 + 自旋等待，解锁 sti）；`dmfs_create`、`dmfs_write`、`dmfs_unlink`、`dmfs_defrag` 全部在临界区内完成，所有提前返回路径（ENOMEM/EIO/ENOENT）都正确解锁。内部 helper（`dmfs_alloc_run/dmfs_free_run`）不重复加锁。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_DISK_CONCURRENT` 测试分支 `shell_disk_concurrent_test()`，启动 u_an..u_as 六个进程，各自 open 自己的 c1.txt..c6.txt（O_CREAT|O_WRONLY），open 后 yield 制造交错，再写固定长度载荷（64/128/256/512/1000/300 字节，全为同一种子字符），close 后退出；全部退出后 `shell_disk_concurrent_verify()` 跑 `dmfs_verify()` 并逐文件读回比对，打印 `CONCURRENT_OK`。
+- **`kernel/user.c`**：`user_exit_halt()` 在 `XHG_AUTO_DISK_CONCURRENT` 下于所有进程退出后调用 `shell_disk_concurrent_verify()`；`user_launch` 桩条件加入该模式。
+- **`kernel/main.c` / `kernel/xhg.h` / `build.sh`**：新增 `XHG_AUTO_DISK_CONCURRENT` 分发、函数声明、`floppy_concurrent.img` 构建分支与 `u_an..u_as` 嵌入列表；版本升到 V1.18。
+- **`user/u_an.S`..`user/u_as.S`**：六个并发写进程，open→yield→fwrite→close→打印标记→exit 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67883008 < 0x4500000），kernel.bin 48608 字节。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_DISK_CONCURRENT`：六进程全部 exit=0，c1..c6 逐文件读回一致，`CONCURRENT_OK`；连续 3 次全新空白盘复跑均通过，无偶发。
+- 既有模式回归全部 exit=0：DISK_MULTI（DISK_MULTI_OK）、DISK_DEFRAG（DISK_DEFRAG_OK）、DISK_UNLINK（DISK_UNLINK_OK）、DISK_USER（persist OK）、DISK（DISK_READ_OK）、SEM4/SEM3/SEM2/SEM/WAIT2/WAIT（全部进程 exit=0）、FAULT（u_e exit=270、u_a exit=0）、TEST（spin exit=0，preempt_switches=7）；默认镜像启动显示 V1.18 并进入 Shell。
+
+### 尚未完成
+
+- 全局 fd 表（`vfs.c` 的 `fds[]`）的分配/释放尚未加锁，当前靠 open 后 yield 的显式交错验证；极端 tick 抢占下的 fd 表竞争留待后续。
+- defrag 整文件读入 RAM 的单线程搬移未处理搬移中途掉电/崩溃的原子性；多进程并发写盘的真实多 CPU 与硬件回归（当前仅 TCG 单 CPU）。
+- 信号量跨通道公平性、销毁后再初始化与超时同时发生的更细竞态。
+
 ## V1.17 — 2026-12-23
 
 ### 信号量销毁/超时边界与销毁后再初始化竞态回归
