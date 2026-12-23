@@ -1,5 +1,32 @@
 # XHG Turbo X 更新记录
 
+## V1.23 — 2026-12-23
+
+### 跨进程系统级 fd 总量配额（VFS_GLOBAL_FD_MAX=20）
+
+V1.22 只在每个进程内部限制 fd 上限，多个进程各自开 16 个 fd 时系统总占用可以无限增长。本版新增系统级全局预算：所有进程表加上内核回退表的存活 fd 总数达到 `VFS_GLOBAL_FD_MAX=20` 后，任何进程的新 open 都返回 `EMFILE(-11)`，即使该进程自己的 per-process cap 还没满；关掉一个 fd 腾出全局槽位后，重试即可成功。
+
+- **`kernel/xhg.h`**：版本升到 V1.23；新增 `VFS_GLOBAL_FD_MAX=20`；声明 `uproc_fd_global_used()`、`vfs_global_used()` 与 `shell_fd_global_test/verify`。
+- **`kernel/uproc.c`**：新增 `uproc_fd_global_used()`，扫描 `UPROC_MAX` 个进程表汇总存活 fd 数。
+- **`kernel/vfs.c`**：新增 `vfs_global_used()`（`uproc_fd_global_used()` 加上内核 `kfds` 回退表，每次分配实时扫描、不维护计数器避免漂移）；`vfs_alloc_fd` 在 per-process cap 检查之后再做全局预算检查，全局满返回 `XHG_EMFILE`。
+- **`kernel/dmfs.c`**：为让全局配额测试能用 20 个不同文件支撑 20 个存活 fd，目录从 16 项扩到 32 项（`DMFS_MAX_FILES 16→32`、`DMFS_DIR_SECTORS 2→4`），位图起始扇区改为 `DMFS_BITMAP_START=1+DIR_SECTORS`，数据区 `DMFS_DATA_START=7`；`flush_bitmap`/`mount` 改用 `DMFS_BITMAP_START`，不再硬编码扇区 3。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_GLOBAL` 测试分支 `shell_fd_global_test()`（启动 u_bi/u_bj）与 `shell_fd_global_verify()`（`dmfs_verify`/`vfs_verify`/`vfs_all_free` 后读回 a1..a10、b1..b10 种子）；defrag 前缀期望起始扇区由 5 改为 7（匹配新的数据区起点）。
+- **`kernel/user.c` / `kernel/main.c` / `build.sh`**：`XHG_AUTO_FD_GLOBAL` 加入 AUTO 桩列表与分发，新增 `floppy_fdglobal.img` 构建分支，`PROGS=u_bi u_bj`。
+- **`user/u_bi.S`**：持有者进程，SEM_INIT(0,0)/(1,0)，开 a1..a10 各写 'A' 后 POST sem1，阻塞等 sem0，被唤醒后关 a1..a10 退出。
+- **`user/u_bj.S`**：挑战者进程，等 sem1 后开 b1..b10（全局 20），第 11 个 b11 必须返回 EMFILE(-11)；关 fd1 腾出全局槽后重试 b11 拿回 fd1，关全部 fd 后 POST sem0 唤醒 u_bi，退出 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（FD_GLOBAL 镜像 kernel.bin 28640 字节、`__bss_end` 67866624；默认镜像 kernel.bin 35744 字节、`__bss_end` 67874816，均 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_GLOBAL`：u_bj 打印 `BJ: global budget done`、u_bi 打印 `BI: holder done`，两进程 exit=0，`[fdg] GLOBAL_OK`；`dmfs_verify`/`vfs_verify`/`vfs_all_free` 全过，20 个文件读回种子正确。
+- 既有模式回归全部通过：FD_LIMIT（FDLIMIT_OK）、FD_QUOTA（QUOTA_OK）、FD_PERPROC（PERPROC_OK）、FD_LOCK（FDLOCK_OK）、DISK_CONCURRENT（CONCURRENT_OK）、DISK_MULTI（DISK_MULTI_OK）、DISK_DEFRAG（DISK_DEFRAG_OK）、DISK_UNLINK（DISK_UNLINK_OK）、DISK（DISK_READ_OK）、SEM4（DESTROY_WIN）、SEM3（RETRY3_OK）、SEM2（RETRY_OK）、WAIT2（TIMEOUT_OK）、FAULT（exit=270）。
+- 两启动持久化（写盘后重启再校验，磁盘放本地 pmem2）：DISK_USER→DISK_USER_VERIFY（DISK_USER_PERSIST_OK）、DISK→DISK_VERIFY（DISK_PERSIST_OK）、DISK_UNLINK→DISK_UNLINK_VERIFY（DISK_UNLINK_PERSIST_OK）全部通过，验证 32 项目录新布局的挂载读回。
+
+### 尚未完成
+
+- 全局 fd 配额目前只统计存活槽位，未区分「同一文件多次 open」与「不同文件」，也未对内核 `kfds` 与用户表做统一的配额记账；内核上下文 `kfds` 回退表与用户进程表的统一管理仍待做。
+- 多进程同时写盘的真正并发分配、删除后碎片整理与空闲段合并、信号量跨通道公平性/销毁后再初始化竞态/SEM_DESTROY 与超时同时发生边界、真实硬件多 CPU 回归。
+
 ## V1.22 — 2026-12-23
 
 ### 可配置每进程 fd 上限（set_fd_limit 系统调用 19）

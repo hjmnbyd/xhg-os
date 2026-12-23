@@ -431,6 +431,19 @@ u32 uproc_fd_limit(void)
     return up[up_current].fd_limit;
 }
 
+/* V1.23: count live fds across every process's table (system-wide budget). */
+u32 uproc_fd_global_used(void)
+{
+    u32 n = 0;
+    for (u32 i = 0; i < UPROC_MAX; i++) {
+        for (u32 f = 0; f < VFS_MAX_FD; f++) {
+            if (up[i].fds[f].used)
+                n++;
+        }
+    }
+    return n;
+}
+
 /* V1.22: set the current process's fd cap. Returns the old cap on success;
  * ERANGE if lim exceeds the table size, EINVAL if lim is below the number of
  * fds already open (cannot lower the cap under live fds). */

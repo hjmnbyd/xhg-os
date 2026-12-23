@@ -3,10 +3,10 @@
  * Layout on the ATA disk (512-byte sectors):
  *   sector 0      : superblock (magic "XHGMFS1", version, file_count,
  *                   next_free data sector, data_start)
- *   sectors 1..2  : directory, 16 entries x 64 bytes
- *   sectors 3..4  : free-sector bitmap (2 sectors = 8192 bits, one bit per
+ *   sectors 1..4  : directory, 32 entries x 64 bytes
+ *   sectors 5..6  : free-sector bitmap (2 sectors = 8192 bits, one bit per
  *                   data sector starting at DMFS_DATA_START)
- *   sector 5..    : file data, allocated contiguously from the bitmap
+ *   sector 7..     : file data, allocated contiguously from the bitmap
  *
  * The directory, superblock and bitmap are cached in RAM and flushed on every
  * change; data is read/written straight to disk. Mount formats the disk if the
@@ -14,15 +14,18 @@
  *
  * V1.6: unlink() clears the directory entry and frees its sectors back into
  * the bitmap; a later create/write reuses the freed run instead of appending.
+ * V1.23: directory widened 16->32 entries (4 sectors) so the system-wide
+ * fd budget test can hold 20 live fds backed by distinct files.
  */
 #include "xhg.h"
 
 #define DMFS_MAGIC      "XHGMFS1"
 #define DMFS_VERSION    2
-#define DMFS_MAX_FILES  16
-#define DMFS_DIR_SECTORS 2
+#define DMFS_MAX_FILES  32
+#define DMFS_DIR_SECTORS 4
 #define DMFS_BITMAP_SECTORS 2
-#define DMFS_DATA_START 5
+#define DMFS_BITMAP_START (1 + DMFS_DIR_SECTORS)
+#define DMFS_DATA_START   (DMFS_BITMAP_START + DMFS_BITMAP_SECTORS)
 #define DMFS_ENTRY_SIZE 64
 
 struct dmfs_sb {
@@ -102,7 +105,7 @@ static void dmfs_flush_bitmap(void)
 {
     for (u32 s = 0; s < DMFS_BITMAP_SECTORS; s++) {
         xhg_memcpy(sector_buf, &bitmap[s * 512], 512);
-        ata_write_sectors(3 + s, 1, sector_buf);
+        ata_write_sectors(DMFS_BITMAP_START + s, 1, sector_buf);
     }
 }
 
@@ -141,7 +144,7 @@ static void dmfs_free_run(u32 start, u32 n)
 
 static void dmfs_flush_dir(void)
 {
-    /* Directory occupies sectors 1..2; write the 16 entries as two sectors. */
+    /* Directory occupies sectors 1..DMFS_DIR_SECTORS; write entries sector by sector. */
     for (u32 s = 0; s < DMFS_DIR_SECTORS; s++) {
         xhg_memcpy(sector_buf, &dir[s * 8], 512);
         ata_write_sectors(1 + s, 1, sector_buf);
@@ -188,15 +191,15 @@ i32 dmfs_mount(void)
     if (xhg_strcmp(sb->magic, DMFS_MAGIC) != 0 || sb->version != DMFS_VERSION)
         return dmfs_format();
 
-    /* Load directory sectors 1..2 into RAM. */
+    /* Load directory sectors 1..DMFS_DIR_SECTORS into RAM. */
     for (u32 s = 0; s < DMFS_DIR_SECTORS; s++) {
         if (ata_read_sectors(1 + s, 1, sector_buf) != XHG_OK)
             return XHG_EIO;
         xhg_memcpy(&dir[s * 8], sector_buf, 512);
     }
-    /* Load bitmap sectors 3..4 into RAM. */
+    /* Load bitmap sectors DMFS_BITMAP_START.. into RAM. */
     for (u32 s = 0; s < DMFS_BITMAP_SECTORS; s++) {
-        if (ata_read_sectors(3 + s, 1, sector_buf) != XHG_OK)
+        if (ata_read_sectors(DMFS_BITMAP_START + s, 1, sector_buf) != XHG_OK)
             return XHG_EIO;
         xhg_memcpy(&bitmap[s * 512], sector_buf, 512);
     }

@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 22
-#define XHG_VERSION_STRING "XHG Turbo X V1.22"
+#define XHG_VERSION_MINOR 23
+#define XHG_VERSION_STRING "XHG Turbo X V1.23"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -180,6 +180,10 @@ void xhg_switch_full(u64 *old_rsp, u64 new_rsp);
 
 /* mfs.c / vfs.c */
 #define VFS_MAX_FD 16
+/* V1.23: system-wide cap on live fds across all processes (and the kernel
+ * fallback table). A process may still be under its own per-process cap, but
+ * once the global budget is exhausted every open returns EMFILE. */
+#define VFS_GLOBAL_FD_MAX 20
 
 /* V1.20: per-process fd entry. Each user process owns its own table; fd
  * numbers are local to the process, so two processes may both use fd 1. */
@@ -249,6 +253,9 @@ void shell_fd_quota_verify(void);
 /* V1.22: configurable per-process fd limit (set_fd_limit) harnesses. */
 void shell_fd_limit_test(void);
 void shell_fd_limit_verify(void);
+/* V1.23: system-wide fd budget (global cap) harnesses. */
+void shell_fd_global_test(void);
+void shell_fd_global_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);
@@ -292,6 +299,8 @@ i32  uproc_fd_all_free(void);
 i32  uproc_set_fd_limit(u32 lim);
 u32  uproc_fd_limit(void);
 u32  uproc_fd_used(void);
+/* V1.23: total live fds across every process's table (system-wide budget). */
+u32  uproc_fd_global_used(void);
 
 /* sem.c — V1.12 counting semaphores.
  * SEM_INIT(id, initial) sets the token count; SEM_WAIT(id, timeout) consumes

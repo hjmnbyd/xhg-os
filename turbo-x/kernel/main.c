@@ -92,6 +92,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_FD_LIMIT)
     /* V1.22: configurable per-process fd limit (set_fd_limit) regression. */
     shell_fd_limit_test();
+#elif defined(XHG_AUTO_FD_GLOBAL)
+    /* V1.23: system-wide fd budget (global cap) regression. */
+    shell_fd_global_test();
 #else
     shell_run_line("help");
 #endif

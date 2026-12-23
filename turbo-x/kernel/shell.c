@@ -774,10 +774,11 @@ void shell_disk_defrag_test(void)
     }
     console_puts("[defrag] DEFRAG_OK\n");
 
-    /* Survivors m1/m3/m4/m6 must form a contiguous prefix from sector 5. */
+    /* Survivors m1/m3/m4/m6 must form a contiguous prefix from DMFS_DATA_START
+     * (sector 7 after V1.23 widened the directory to 32 entries). */
     int surv[] = { 0, 2, 3, 5 };
-    u32 expect = 5;
-    u32 compacted_end = 5;
+    u32 expect = 7;
+    u32 compacted_end = 7;
     for (int k = 0; k < 4; k++) {
         int fi = surv[k];
         u32 s = dmfs_entry_start(idx[fi]);
@@ -1682,6 +1683,116 @@ void shell_fd_limit_verify(void)
         for (;;) asm volatile("hlt");
     }
     console_puts("[fdl] FDLIMIT_OK\n");
+}
+#endif
+
+/* V1.23: system-wide fd budget regression. u_bi opens a1..a10 and blocks on
+ * sem0; u_bj opens b1..b10 (global 20 = VFS_GLOBAL_FD_MAX), the 11th open
+ * must return EMFILE even though its own per-process cap allows it; closing
+ * b1 frees one global slot and the retry succeeds. u_bj posts sem0 to wake
+ * u_bi, which closes its fds and exits. After all exit, shell_fd_global_verify()
+ * checks the disk bitmap, every fd table and reads the files back. Only
+ * compiled into XHG_AUTO_FD_GLOBAL. */
+#ifdef XHG_AUTO_FD_GLOBAL
+extern const u8 _binary_u_bi_elf_start[];
+extern const u8 _binary_u_bi_elf_end[];
+extern const u8 _binary_u_bj_elf_start[];
+extern const u8 _binary_u_bj_elf_end[];
+
+void shell_fd_global_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[fdg] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fdg] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[fdg] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    u64 sz_i = (u64)_binary_u_bi_elf_end - (u64)_binary_u_bi_elf_start;
+    i32 pi = uproc_create("u_bi", _binary_u_bi_elf_start, sz_i);
+    if (pi < 0) {
+        console_puts("[fdg] create u_bi failed\n");
+        for (;;) asm volatile("hlt");
+    }
+    u64 sz_j = (u64)_binary_u_bj_elf_end - (u64)_binary_u_bj_elf_start;
+    i32 pj = uproc_create("u_bj", _binary_u_bj_elf_start, sz_j);
+    if (pj < 0) {
+        console_puts("[fdg] create u_bj failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    console_puts("[fdg] launched u_bi u_bj\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[fdg] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+void shell_fd_global_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[fdg] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_verify() != XHG_OK) {
+        console_puts("[fdg] FD_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[fdg] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    struct { const char *name; u32 len; u8 seed; } files[20] = {
+        { "a1.txt", 1, 'A' }, { "a2.txt", 1, 'A' }, { "a3.txt", 1, 'A' },
+        { "a4.txt", 1, 'A' }, { "a5.txt", 1, 'A' }, { "a6.txt", 1, 'A' },
+        { "a7.txt", 1, 'A' }, { "a8.txt", 1, 'A' }, { "a9.txt", 1, 'A' },
+        { "a10.txt", 1, 'A' },
+        { "b1.txt", 1, 'B' }, { "b2.txt", 1, 'B' }, { "b3.txt", 1, 'B' },
+        { "b4.txt", 1, 'B' }, { "b5.txt", 1, 'B' }, { "b6.txt", 1, 'B' },
+        { "b7.txt", 1, 'B' }, { "b8.txt", 1, 'B' }, { "b9.txt", 1, 'B' },
+        { "b10.txt", 1, 'B' },
+    };
+    static char crbuf[1024];
+    for (int k = 0; k < 20; k++) {
+        i32 idx = dmfs_lookup(files[k].name);
+        if (idx < 0) {
+            console_puts("[fdg] missing ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        for (u32 i = 0; i < sizeof(crbuf); i++) crbuf[i] = 0;
+        i32 r = dmfs_read(idx, crbuf, files[k].len);
+        if (r != (i32)files[k].len) {
+            console_puts("[fdg] read len fail: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+        if (crbuf[0] != (char)files[k].seed) {
+            console_puts("[fdg] mismatch: ");
+            console_puts(files[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fdg] GLOBAL_OK\n");
 }
 #endif
 

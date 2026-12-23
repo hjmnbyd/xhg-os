@@ -22,6 +22,18 @@ static struct vfs_fd *current_table(void)
     return t ? t : kfds;
 }
 
+/* V1.23: total live fds across all per-process tables plus the kernel
+ * fallback table. Scanned on every alloc so the count never drifts. */
+u32 vfs_global_used(void)
+{
+    u32 n = uproc_fd_global_used();
+    for (int i = 0; i < VFS_MAX_FD; i++) {
+        if (kfds[i].used)
+            n++;
+    }
+    return n;
+}
+
 static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
 {
     /* V1.22: honor the process's configurable fd cap (uproc_fd_limit returns
@@ -33,6 +45,10 @@ static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
             used++;
     }
     if (used >= uproc_fd_limit())
+        return XHG_EMFILE;
+    /* V1.23: system-wide budget. Even when this process is under its own cap,
+     * once the global pool is exhausted every open returns EMFILE. */
+    if (vfs_global_used() >= VFS_GLOBAL_FD_MAX)
         return XHG_EMFILE;
     for (int i = 0; i < VFS_MAX_FD; i++) {
         if (!tab[i].used) {

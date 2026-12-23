@@ -54,6 +54,10 @@ void user_exit_halt(void)
     /* V1.22: after the fd-limit process exits, verify disk and free tables. */
     shell_fd_limit_verify();
 #endif
+#ifdef XHG_AUTO_FD_GLOBAL
+    /* V1.23: after the global-budget processes exit, verify disk and free tables. */
+    shell_fd_global_verify();
+#endif
     for (;;)
         asm volatile("hlt");
 }
@@ -67,7 +71,8 @@ void user_exit_halt(void)
     defined(XHG_AUTO_WAIT2) || defined(XHG_AUTO_SEM) || defined(XHG_AUTO_SEM2) || \
     defined(XHG_AUTO_SEM3) || defined(XHG_AUTO_SEM4) || defined(XHG_AUTO_DISK_CONCURRENT) || \
     defined(XHG_AUTO_FD_LOCK) || defined(XHG_AUTO_FD_PERPROC) || \
-    defined(XHG_AUTO_FD_QUOTA) || defined(XHG_AUTO_FD_LIMIT)
+    defined(XHG_AUTO_FD_QUOTA) || defined(XHG_AUTO_FD_LIMIT) || \
+    defined(XHG_AUTO_FD_GLOBAL)
 void user_launch(void) { /* AUTO harness owns launch */ }
 #else
 /* Embedded user ELF blobs produced by objcopy in build.sh. */
