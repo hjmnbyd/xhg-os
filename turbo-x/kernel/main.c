@@ -68,6 +68,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_SEM3)
     /* V1.14: SEM_DESTROY wake + multi-round timeout retry regression. */
     shell_sem3_test();
+#elif defined(XHG_AUTO_SEM4)
+    /* V1.17: destroy-vs-timeout boundary + destroy/reinit race regression. */
+    shell_sem4_test();
 #elif defined(XHG_AUTO_DISK_MULTI)
     /* V1.15: multi-file coexistence, bitmap accounting and delete/reuse. */
     shell_disk_multi_test();

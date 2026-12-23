@@ -1,5 +1,32 @@
 # XHG Turbo X 更新记录
 
+## V1.17 — 2026-12-23
+
+### 信号量销毁/超时边界与销毁后再初始化竞态回归
+
+V1.16 遗留的「SEM_DESTROY 与超时同时发生的边界、销毁后再初始化的并发竞态」本版补齐可在 TCG 下确定性验证的部分，并修掉一个真实语义缺口：`SEM_INIT` 重新初始化带令牌时，原先不会唤醒已阻塞在该通道上的等待者，导致「销毁后等待者重新阻塞、再初始化发令牌」的场景永远等不到。
+
+- **`kernel/sem.c`**：`sem_init()` 新增 V1.17 唤醒逻辑——`initial > 0` 时按 FIFO 唤醒该通道上最多 `initial` 个等待者（每个唤醒者消费一个令牌），剩余令牌留给后续等待者；`initial = 0` 不唤醒。这样销毁后重新阻塞的等待者能被重新初始化的令牌唤醒。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_SEM4` 测试分支 `shell_sem4_test()`，启动 u_ah..u_am 六个进程。
+- **`kernel/main.c` / `kernel/xhg.h` / `kernel/user.c` / `build.sh`**：新增 `XHG_AUTO_SEM4` 分发、声明、user_launch 桩与 `floppy_sem4.img` 构建分支；版本升到 V1.17。
+- **`user/u_ah.S`**：`SEM_INIT(0,0)` 后 `SEM_WAIT(0,30)`，u_ai 在 tick 5 销毁，u_ah 先收到 `XHG_EDESTROY(-10)` 而非超时，打印 `AH: DESTROY_WIN`。
+- **`user/u_ai.S`**：tick 5 调 `SEM_DESTROY(0)`，打印 `AI: DESTROY`。
+- **`user/u_aj.S`**：`SEM_WAIT(1,5)` 先超时返回 `XHG_ETIMEDOUT(-9)`，再在 tick 20 对空槽 `SEM_DESTROY(1)` 返回 0，打印 `AJ: TIMEOUT_WIN`。
+- **`user/u_ak.S`**：先无限等待被销毁唤醒（-10），重新阻塞后被 u_am 的 `SEM_INIT(2,3)` 经唤醒路径唤醒（rax=0），打印 `AK: REINIT_WAKE`。
+- **`user/u_al.S`**：tick 10 销毁 sem2；**`user/u_am.S`**：tick 15 重新初始化 sem2 带 3 令牌。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（`__bss_end` 67883008 < 0x4500000），kernel.bin 46200 字节。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_SEM4`：AI: DESTROY、AH: DESTROY_WIN、AL: DESTROY、AM: REINIT、AK: REINIT_WAKE、AJ: TIMEOUT_WIN，六进程全部 exit=0。
+- 既有模式回归全部 exit=0：SEM3（AG: RESET_OK、AE: RETRY3_OK）、SEM2（Z: RETRY_OK）、SEM（R: WOKEN、T: TIMEOUT_OK）、WAIT2、WAIT、FAULT（u_e exit=270、u_a exit=0）、DISK_DEFRAG、DISK_MULTI、DISK_UNLINK；默认镜像启动显示 V1.17 并进入 Shell。
+
+### 尚未完成
+
+- 多进程同时写盘的真正并发分配（当前为单线程顺序创建）；defrag 整文件读入 RAM 的单线程搬移未处理搬移中途掉电/崩溃的原子性。
+- 信号量跨通道公平性（不同通道等待者的调度饥饿）、销毁后再初始化与超时同时发生的更细竞态、SEM_DESTROY 与超时在同一 tick 的交错。
+- 真实硬件/多 CPU 下的回归（当前仅 TCG 单 CPU）。
+
 ## V1.16 — 2026-12-23
 
 ### 磁盘 MFS 删除后碎片整理与跨文件空闲段合并

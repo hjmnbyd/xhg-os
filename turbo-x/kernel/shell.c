@@ -1125,6 +1125,62 @@ void shell_sem3_test(void)
 }
 #endif
 
+/* V1.17: SEM_DESTROY vs timeout boundary + destroy/reinit race regression.
+ * u_ah blocks on sem0 with a 30-tick timeout; u_ai destroys sem0 at tick 5,
+ * so u_ah resumes with XHG_EDESTROY (-10) before its deadline. u_aj waits on
+ * sem1 with a 5-tick timeout, expires with XHG_ETIMEDOUT (-9), then destroys
+ * the empty sem1 (returns 0). u_ak blocks on sem2 infinite; u_al destroys at
+ * tick 10 (EDESTROY); u_ak re-blocks on the fresh incarnation and u_am
+ * re-initializes sem2 with 3 tokens at tick 15, waking u_ak via the V1.17
+ * wake-on-init path. Only compiled into XHG_AUTO_SEM4 image. */
+#ifdef XHG_AUTO_SEM4
+extern const u8 _binary_u_ah_elf_start[];
+extern const u8 _binary_u_ah_elf_end[];
+extern const u8 _binary_u_ai_elf_start[];
+extern const u8 _binary_u_ai_elf_end[];
+extern const u8 _binary_u_aj_elf_start[];
+extern const u8 _binary_u_aj_elf_end[];
+extern const u8 _binary_u_ak_elf_start[];
+extern const u8 _binary_u_ak_elf_end[];
+extern const u8 _binary_u_al_elf_start[];
+extern const u8 _binary_u_al_elf_end[];
+extern const u8 _binary_u_am_elf_start[];
+extern const u8 _binary_u_am_elf_end[];
+
+void shell_sem4_test(void)
+{
+    uproc_init();
+
+    struct { const char *name; const u8 *s; const u8 *e; } procs[6] = {
+        { "u_ah", _binary_u_ah_elf_start, _binary_u_ah_elf_end },
+        { "u_ai", _binary_u_ai_elf_start, _binary_u_ai_elf_end },
+        { "u_aj", _binary_u_aj_elf_start, _binary_u_aj_elf_end },
+        { "u_ak", _binary_u_ak_elf_start, _binary_u_ak_elf_end },
+        { "u_al", _binary_u_al_elf_start, _binary_u_al_elf_end },
+        { "u_am", _binary_u_am_elf_start, _binary_u_am_elf_end },
+    };
+    for (int k = 0; k < 6; k++) {
+        u64 sz = (u64)procs[k].e - (u64)procs[k].s;
+        i32 pid = uproc_create(procs[k].name, procs[k].s, sz);
+        if (pid < 0) {
+            console_puts("[sem4-test] create failed: ");
+            console_puts(procs[k].name);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+
+    console_puts("[sem4-test] launched u_ah..u_am\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[sem4-test] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

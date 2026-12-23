@@ -42,7 +42,7 @@ void user_exit_halt(void)
     defined(XHG_AUTO_DISK_UNLINK_VERIFY) || defined(XHG_AUTO_DISK_USER) || \
     defined(XHG_AUTO_DISK_USER_VERIFY) || defined(XHG_AUTO_WAIT) || \
     defined(XHG_AUTO_WAIT2) || defined(XHG_AUTO_SEM) || defined(XHG_AUTO_SEM2) || \
-    defined(XHG_AUTO_SEM3)
+    defined(XHG_AUTO_SEM3) || defined(XHG_AUTO_SEM4)
 void user_launch(void) { /* AUTO harness owns launch */ }
 #else
 /* Embedded user ELF blobs produced by objcopy in build.sh. */

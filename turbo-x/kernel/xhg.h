@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 16
-#define XHG_VERSION_STRING "XHG Turbo X V1.16"
+#define XHG_VERSION_MINOR 17
+#define XHG_VERSION_STRING "XHG Turbo X V1.17"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -282,6 +282,8 @@ void shell_sem_test(void);
 void shell_sem2_test(void);
 /* V1.14: SEM_DESTROY wake + multi-round timeout retry regression. */
 void shell_sem3_test(void);
+/* V1.17: destroy-vs-timeout boundary + destroy/reinit race regression. */
+void shell_sem4_test(void);
 
 /* syscall.c */
 u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6);

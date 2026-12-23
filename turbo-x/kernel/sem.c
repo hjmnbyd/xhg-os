@@ -23,14 +23,26 @@ struct xhg_sem {
 
 static struct xhg_sem sem_tab[XHG_SEM_MAX];
 
-/* SEM_INIT(id, initial): set the token count. Re-initializing resets the count
- * and does not wake existing waiters (tests initialize before waiting). */
+/* SEM_INIT(id, initial): set the token count. V1.17: re-initializing with a
+ * positive token count also wakes waiters already blocked on this channel
+ * (the destroy->reinit race: a waiter that re-blocked after EDESTROY is
+ * unblocked by the fresh tokens). Each woken waiter consumes one token; the
+ * leftover count stays for later waiters. Re-init to 0 wakes nobody. */
 i32 sem_init(u32 id, u32 initial)
 {
     if (id >= XHG_SEM_MAX)
         return XHG_EINVAL;
     sem_tab[id].count = initial;
     sem_tab[id].initialized = 1;
+    if (initial > 0) {
+        i32 woken = uproc_wake(SEM_CHAN_BASE + id, initial);
+        if (woken > 0) {
+            if ((u32)woken >= sem_tab[id].count)
+                sem_tab[id].count = 0;
+            else
+                sem_tab[id].count -= (u32)woken;
+        }
+    }
     return XHG_OK;
 }
 
