@@ -74,6 +74,9 @@ elif [ "${XHG_AUTO_FD_PERPROC:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_FD_QUOTA:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_FD_QUOTA"
     IMG_NAME="floppy_fdquota.img"
+elif [ "${XHG_AUTO_FD_LIMIT:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_FD_LIMIT"
+    IMG_NAME="floppy_fdlimit.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 
@@ -88,6 +91,8 @@ elif [ "${XHG_AUTO_FD_PERPROC:-0}" = "1" ]; then
     PROGS="u_ba u_bb u_bc u_bd u_be u_bf"
 elif [ "${XHG_AUTO_FD_QUOTA:-0}" = "1" ]; then
     PROGS="u_bg"
+elif [ "${XHG_AUTO_FD_LIMIT:-0}" = "1" ]; then
+    PROGS="u_bh"
 elif [ "${XHG_AUTO_SEM4:-0}" = "1" ]; then
     PROGS="u_ah u_ai u_aj u_ak u_al u_am"
 elif [ "${XHG_AUTO_SEM3:-0}" = "1" ]; then

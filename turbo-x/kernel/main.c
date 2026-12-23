@@ -89,6 +89,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_FD_QUOTA)
     /* V1.21: per-process fd quota (EMFILE) + fd-number reuse regression. */
     shell_fd_quota_test();
+#elif defined(XHG_AUTO_FD_LIMIT)
+    /* V1.22: configurable per-process fd limit (set_fd_limit) regression. */
+    shell_fd_limit_test();
 #else
     shell_run_line("help");
 #endif

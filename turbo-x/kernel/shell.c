@@ -1622,6 +1622,69 @@ void shell_fd_quota_verify(void)
 }
 #endif
 
+/* V1.22: configurable per-process fd limit regression.
+ * u_bh queries the default cap (16), lowers it to 4, opens 4 files, the 5th
+ * open must return EMFILE; lowering below the live count fails EINVAL; after
+ * closing one fd the cap can be lowered to 3, and a new open is rejected;
+ * raising to 8 reopens successfully. After exit, shell_fd_limit_verify()
+ * checks the disk bitmap and that every fd table is empty. Only compiled into
+ * XHG_AUTO_FD_LIMIT. */
+#ifdef XHG_AUTO_FD_LIMIT
+extern const u8 _binary_u_bh_elf_start[];
+extern const u8 _binary_u_bh_elf_end[];
+
+void shell_fd_limit_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[fdl] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fdl] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[fdl] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    u64 sz = (u64)_binary_u_bh_elf_end - (u64)_binary_u_bh_elf_start;
+    i32 pid = uproc_create("u_bh", _binary_u_bh_elf_start, sz);
+    if (pid < 0) {
+        console_puts("[fdl] create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    console_puts("[fdl] launched u_bh\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[fdl] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+void shell_fd_limit_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[fdl] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[fdl] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[fdl] FDLIMIT_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

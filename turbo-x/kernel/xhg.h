@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 21
-#define XHG_VERSION_STRING "XHG Turbo X V1.21"
+#define XHG_VERSION_MINOR 22
+#define XHG_VERSION_STRING "XHG Turbo X V1.22"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -51,7 +51,8 @@ typedef enum {
 #define XHG_SYS_SEM_POST 16
 #define XHG_SYS_SEM_COUNT 17
 #define XHG_SYS_SEM_DESTROY 18
-#define XHG_SYS_NR_MAX  XHG_SYS_SEM_DESTROY
+#define XHG_SYS_FD_LIMIT 19
+#define XHG_SYS_NR_MAX  XHG_SYS_FD_LIMIT
 
 /* open() flags (native XHG64, not Linux). */
 #define XHG_O_RDONLY  0x00
@@ -245,6 +246,9 @@ void shell_fd_perproc_verify(void);
 /* V1.21: per-process fd quota (EMFILE) + fd-number reuse harnesses. */
 void shell_fd_quota_test(void);
 void shell_fd_quota_verify(void);
+/* V1.22: configurable per-process fd limit (set_fd_limit) harnesses. */
+void shell_fd_limit_test(void);
+void shell_fd_limit_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);
@@ -282,6 +286,12 @@ struct vfs_fd *uproc_fd_table(void);
 /* V1.20: verify every process's fd table and check all tables are empty. */
 i32  uproc_fd_verify_all(void);
 i32  uproc_fd_all_free(void);
+/* V1.22: per-process fd cap. uproc_set_fd_limit returns the old limit on
+ * success, ERANGE if lim > VFS_MAX_FD, EINVAL if lim < currently open fds.
+ * uproc_fd_limit returns the current cap (VFS_MAX_FD in kernel context). */
+i32  uproc_set_fd_limit(u32 lim);
+u32  uproc_fd_limit(void);
+u32  uproc_fd_used(void);
 
 /* sem.c — V1.12 counting semaphores.
  * SEM_INIT(id, initial) sets the token count; SEM_WAIT(id, timeout) consumes

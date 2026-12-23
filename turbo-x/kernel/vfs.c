@@ -24,6 +24,16 @@ static struct vfs_fd *current_table(void)
 
 static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
 {
+    /* V1.22: honor the process's configurable fd cap (uproc_fd_limit returns
+     * VFS_MAX_FD in kernel context). Count live slots first; reject with
+     * EMFILE once the cap is reached, even if a slot is free. */
+    u32 used = 0;
+    for (int i = 0; i < VFS_MAX_FD; i++) {
+        if (tab[i].used)
+            used++;
+    }
+    if (used >= uproc_fd_limit())
+        return XHG_EMFILE;
     for (int i = 0; i < VFS_MAX_FD; i++) {
         if (!tab[i].used) {
             tab[i].used = 1;

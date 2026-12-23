@@ -1,5 +1,32 @@
 # XHG Turbo X 更新记录
 
+## V1.22 — 2026-12-23
+
+### 可配置每进程 fd 上限（set_fd_limit 系统调用 19）
+
+V1.21 遗留的「fd 配额固定 16 槽、尚未做成可配置的每进程上限」本版补齐。此前 `vfs_alloc_fd` 只按 `VFS_MAX_FD=16` 这一硬编码上限拒绝分配，进程无法自己收紧或放宽配额；本版给每个进程加一个可设置的 `fd_limit`，并新增原生系统调用 `XHG_SYS_FD_LIMIT(19)`：`a1=0` 查询当前上限，`a1>0` 设置上限并返回旧值。
+
+- **`kernel/xhg.h`**：版本升到 V1.22；新增 `XHG_SYS_FD_LIMIT=19`（`XHG_SYS_NR_MAX` 同步）；声明 `uproc_set_fd_limit/uproc_fd_limit/uproc_fd_used` 与 `shell_fd_limit_test/verify`。
+- **`kernel/uproc.c`**：`struct uproc` 增加 `u32 fd_limit`（默认 `VFS_MAX_FD=16`），`uproc_init`/`uproc_create` 初始化；新增 `uproc_fd_used()`（统计当前进程已开 fd 数）、`uproc_fd_limit()`（内核上下文回退 16）、`uproc_set_fd_limit(lim)`：`lim>16` 返回 `XHG_ERANGE`，`lim<已开数` 返回 `XHG_EINVAL`，成功返回旧上限。
+- **`kernel/vfs.c`**：`vfs_alloc_fd` 先统计已用槽数，`used >= uproc_fd_limit()` 即返回 `XHG_EMFILE`，再扫描空槽；内核上下文 `uproc_fd_limit()` 回退 16，行为与 V1.21 一致。
+- **`kernel/syscall.c`**：新增 `XHG_SYS_FD_LIMIT` 分支，`a1=0` 查询、否则设置，非运行态返回 `XHG_ENOSYS`。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_LIMIT` 测试分支 `shell_fd_limit_test()`：挂载磁盘 MFS、启动 u_bh，全部退出后 `shell_fd_limit_verify()` 跑 `dmfs_verify()` 与 `vfs_all_free()`，打印 `FDLIMIT_OK`。
+- **`kernel/user.c`**：`XHG_AUTO_FD_LIMIT` 加入 AUTO 桩列表，`user_exit_halt` 调用 `shell_fd_limit_verify()`。
+- **`kernel/main.c` / `build.sh`**：新增 `XHG_AUTO_FD_LIMIT` 分发、`floppy_fdlimit.img` 构建分支与 `PROGS=u_bh` 嵌入列表。
+- **`user/u_bh.S`**：查询默认 16 → 设 4 → 开 l1..l4 得 fd 1..4 各写 1 字节 → 第 5 开返回 EMFILE(-11) → 降 cap 到 3 被 EINVAL(-1) 拒 → 关 fd4 后设 3 成功（旧值 4）→ 再开被 EMFILE → 升 8（旧值 3）→ 开 l5 得 fd4 → 查询 8 → 设 17 被 ERANGE(-5) 拒 → 关 1..4 → 打印 done 退出 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（默认镜像 `__bss_end` 67870720 < 0x4500000，kernel.bin 35744 字节；FD_LIMIT 镜像 kernel.bin 22072 字节，`__bss_end` 67858432）。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_LIMIT`：u_bh 打印 `BH: fd limit set/query done`，exit=0，`FDLIMIT_OK`；连续两轮复跑通过。
+- 既有模式回归全部通过：FD_QUOTA（QUOTA_OK）、FD_PERPROC（PERPROC_OK）、FD_LOCK（FDLOCK_OK）、DISK_CONCURRENT（CONCURRENT_OK）、DISK_MULTI（DISK_MULTI_OK）、DISK_DEFRAG（DISK_DEFRAG_OK）、DISK_UNLINK（DISK_UNLINK_OK）、DISK_USER（两启动 write/verify 持久化，第二启动打印 DISK_USER_PERSIST_OK）、SEM4（DESTROY_WIN）、SEM3（RETRY3_OK）、SEM2（RETRY_OK）、WAIT2（TIMEOUT_OK）、FAULT（exit=270）。
+
+### 尚未完成
+
+- 内核上下文 `kfds` 回退表与用户进程表的统一管理；fd 上限目前只在进程内生效，尚未做跨进程的系统级 fd 总量配额。
+- defrag 整文件读入 RAM 的单线程搬移未处理搬移中途掉电/崩溃的原子性；多进程并发写盘的真实多 CPU 与硬件回归（当前仅 TCG 单 CPU）。
+- 信号量跨通道公平性、销毁后再初始化与超时同时发生的更细竞态、SEM_DESTROY 与超时在同一 tick 的交错。
+
 ## V1.21 — 2026-12-23
 
 ### per-process fd 配额（EMFILE）与 fd 号回收复用

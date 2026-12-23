@@ -40,6 +40,8 @@ struct uproc {
     /* V1.20: per-process fd table. fd numbers are local to this process;
      * two processes may both use fd 1 without colliding. */
     struct vfs_fd fds[VFS_MAX_FD];
+    /* V1.22: configurable per-process fd cap; defaults to VFS_MAX_FD. */
+    u32 fd_limit;
 };
 
 static struct uproc up[UPROC_MAX];
@@ -83,6 +85,7 @@ void uproc_init(void)
             up[i].fds[f].disk = 0;
             up[i].fds[f].idx = 0;
         }
+        up[i].fd_limit = VFS_MAX_FD;
     }
     up_current = -1;
     up_next_pid = 1;
@@ -141,6 +144,7 @@ i32 uproc_create(const char *name, const void *image, u64 size)
             up[i].fds[f].disk = 0;
             up[i].fds[f].idx = 0;
         }
+        up[i].fd_limit = VFS_MAX_FD;
 
         /* Build the initial ring-3 frame. */
         u64 *f = up[i].frame;
@@ -404,6 +408,44 @@ i32 uproc_fd_all_free(void)
         }
     }
     return XHG_OK;
+}
+
+/* V1.22: count currently open fds in the current process's table. */
+u32 uproc_fd_used(void)
+{
+    if (up_current < 0)
+        return 0;
+    u32 n = 0;
+    for (u32 f = 0; f < VFS_MAX_FD; f++) {
+        if (up[up_current].fds[f].used)
+            n++;
+    }
+    return n;
+}
+
+/* V1.22: current process's fd cap; kernel context falls back to VFS_MAX_FD. */
+u32 uproc_fd_limit(void)
+{
+    if (up_current < 0)
+        return VFS_MAX_FD;
+    return up[up_current].fd_limit;
+}
+
+/* V1.22: set the current process's fd cap. Returns the old cap on success;
+ * ERANGE if lim exceeds the table size, EINVAL if lim is below the number of
+ * fds already open (cannot lower the cap under live fds). */
+i32 uproc_set_fd_limit(u32 lim)
+{
+    if (up_current < 0)
+        return XHG_ENOSYS;
+    if (lim > VFS_MAX_FD)
+        return XHG_ERANGE;
+    u32 used = uproc_fd_used();
+    if (lim < used)
+        return XHG_EINVAL;
+    u32 old = up[up_current].fd_limit;
+    up[up_current].fd_limit = lim;
+    return (i32)old;
 }
 
 i32 uproc_is_running(void)
