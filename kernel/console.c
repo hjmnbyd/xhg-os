@@ -272,7 +272,11 @@ static void serial_init_once(void) {
  * 洪流现行 RIP，同时终结洪流提前收轮，int 日志不再膨胀。若洪流绕过
  * 本出口（垃圾执行自备 out 指令直打端口），本哨兵不触发不误伤——
  * 该情形交由端口位图陷阱另案。 */
-#define FLD_TICK_LIMIT 2048
+/* v1.90.01：2048→16384——r19007a 实测 ld.so 自举 [wpd] 9 发+[wpdD]
+ * 全表+auxv dump 挤在同一 tick≈2.3K 字符，探针自淹触发 [fld] 提前
+ * 收轮（风暴点未到）。真风暴（[pf] 逐故障打印）每 tick 远超此量，
+ * 哨兵仍在位。 */
+#define FLD_TICK_LIMIT 16384
 void serial_putc_s(char c) {
     static u32 fld_tick = 0, fld_cnt = 0;
     if (!serial_ready) serial_init_once();

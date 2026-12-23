@@ -84,8 +84,11 @@ void vm_user_reset(void);                  /* 全部解锁回默认（换程序�
 void vm_user_reset_range(u64 va, u64 len); /* 区间解锁（装 ld.so 等局部清场用） */
 void vm_user_zero_present(u64 lo, u64 hi); /* v1.89.8：安全清零，跳过未映射页（exec-split arena 子空间） */
 void vm_user_protect(u64 va, u64 len, int x, int w);  /* 按段上锁 */
+void vm_user_dyn_readonly(u64 va, u64 len);  /* v1.89.98：.dynamic 页 RO 锁（段风暴修法） */
 void vm_user_remap_phys(u64 va, u64 len, u64 phys);   /* v1.75：用户页重映射到指定物理页（memfd 共享映射） */
 void vm_watch_arm(u64 page);                           /* v1.89.93：RO 陷阱页布防（[wpf] 抓写者） */
+void vm_watch_arm_dyn(u64 page);                       /* v1.89.97：.dynamic 页裁决布防（[wpd] 抓第一写者） */
+extern u64 g_dyn_watch;                                /* v1.89.97：裁决陷阱页（0=未布防） */
 extern u64 g_watch_page;                               /* v1.89.93：当前陷阱页（0=未布防） */
 /* ---- v1.79 M5：用户区 B（KASLR 窗口之上，-m 1G 起用） ----
  * 宏定义放公共头：kpti.c 的影子同步也要用同一套边界。 */
@@ -341,6 +344,8 @@ extern const char fx_t_lit[];          /* v1.89.75："[fx] t=" 共用字面量�
 void fbuf_put(u32 tag, const void *src, u32 n);  /* v1.89.79：[fbuf] 非串口内存取证（vm.c，pmemsave 回收） */
 extern volatile unsigned int ap_shot_req;  /* v1.89.76：BSP 验尸窗口置旗，AP 见旗即同步拍（sched.c [aps]） */
 extern volatile u8 g_in_autopsy;       /* v1.89.63：验尸进行中旗标（X 拍再入闸） */
+void kstack_retire(void *base);        /* v1.91.7：内核栈摘指针后进坟场延迟释放 */
+void kstack_graveyard_flush(void);     /* v1.91.7：验尸出口统一放坟真释放 */
 void probe_xdump(u64 rip, u64 cr2);    /* v1.89.63：X 拍直写倾倒（再入闸触发） */
 void enter_user(u64 entry, u64 stack); /* iretq 降级进用户程序（exit 时回来） */
 u64  int80_handler(u64 nr, u64 a1, u64 a2, u64 a3, u64 *iret);
@@ -370,6 +375,8 @@ int  futex_wake_addr(u64 uaddr, int n);/* v1.69：唤醒在 uaddr 上排队的�
 void futex_q_purge_slot(int slot);     /* v1.89.47：任务退场/收尸时清它的 futex_q 挂号——
                                           陈旧条目（槽位复用/异常退场不 del）会让同地址
                                           WAKE 点名叫醒错误任务（r122153 判读依据） */
+void futex_q_tick(void);               /* v1.91.9：时钟 tick 扫描 futex_q，超时挂号到期
+                                          点名唤醒等待者（core0 tick 独家调用） */
 extern u64 linux_interp_base;          /* v1.20：ld.so 装载基址（静态程序为 0） */
 extern u64 linux_prog_entry;           /* v1.20：主程序入口（auxv AT_ENTRY 用） */
 /* v1.89.21 探针：DT_RELR/RELA d_ptr 双重基址加算案——自举重跑轨迹采样。
@@ -482,6 +489,7 @@ void kpti_init(void);                  /* 建主空间影子 + 白名单 PT，�
 u64  kpti_build_shadow(u64 kern_cr3);  /* 给地址空间建影子 CR3（fork 用） */
 void kpti_sync_bregion(u64 kern_cr3);  /* v1.79：B 区 pd 项变化后抄进影子（分裂/重置时调） */
 u64  kpti_shadow_main(void);           /* 主空间影子 CR3 */
+void kpti_walk_dump(u64 cr3, u64 va, const char *tag); /* v1.91.5 诊断：四级 walk 打印 */
 extern u64 kpti_kcr3;                  /* 切换锚点：进内核换它（user.asm 引用） */
 extern u64 kpti_ucr3;                  /* 切换锚点：回用户换它 */
 extern u64 kpti_scratch;               /* 换表前借存 rax */

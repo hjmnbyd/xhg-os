@@ -50,10 +50,14 @@ def kill_qemu(proc=None):
     """按 pid 收尸 + 兜底清扫 + 等锁释放"""
     if proc is not None and proc.poll() is None:
         try:
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
             proc.terminate()
             proc.wait(timeout=5)
         except Exception:
             try:
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
                 proc.kill()
                 proc.wait(timeout=5)
             except Exception:
@@ -93,6 +97,8 @@ def mon_with_retry(path, tries=10, wait=2):
     last = None
     for i in range(tries):
         try:
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
             m = Mon(unix=path)
             m.cmd('info status')          # 试一发，验证连接真可用
             return m
@@ -119,7 +125,14 @@ for rnd in range(1, ROUNDS + 1):
             os.remove(p)
     proc = None
     try:
-        qargs = ['/usr/bin/qemu-system-x86_64', '-cpu', 'core2duo',
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
+        # 12-22 20:23 班：HUNT_QEMU 可换二进制路径（默认不变）——ARM 线子任务
+        # 每轮测试前按 comm ^qemu 无差别 kill 全部 QEMU，主线观测批整窗连遭
+        # 误杀（当班 5 轮无效），按「主线优先占整窗」既定优先级以别名二进制
+        # /tmp/hunt-vm 避让，guest/镜像/参数零变化，候圆桌追认。
+        qbin = os.environ.get('HUNT_QEMU', '/usr/bin/qemu-system-x86_64')
+        qargs = [qbin, '-cpu', 'core2duo,+smep,+smap',
                  '-m', MEM, '-smp', '2',
                  '-drive', f'format=raw,file={IMG}/floppy.img',
                  '-drive', f'format=raw,file={IMG}/disk2.img',
@@ -159,6 +172,8 @@ for rnd in range(1, ROUNDS + 1):
             if sz - last_sz > 1024 * 1024 and flood_caps < 3:
                 flood_caps += 1
                 try:
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
                     regs = m.cmd('info registers')
                     # v1.89.70 04:23 班：补抓 CPU#1（r18969a 15 帧仅见 CPU#0，
                     # AP 态全程盲区）；抓完切回 cpu 0 保持 monitor 缺省。
@@ -178,9 +193,8 @@ for rnd in range(1, ROUNDS + 1):
                     # v1.89.79 [fbuf] 窗内快照：洪流现行抓捕同步 pmemsave
                     # 取证缓冲区（宿主直读客户机物理内存，不经串口）。
                     try:
-                        # v1.89.79 04:23 班实锤：HMP 把「size 后跟 /绝对路径」
-                        # 的 '/' 当除号续算表达式（invalid char 't'），pmemsave
-                        # 必须 用相对路径（QEMU cwd=OS），文件落 OS/ff_case_logs。
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
                         m.cmd(f'pmemsave 0x180000 4096 '
                               f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_fbuf_win{flood_caps}.bin')
                         time.sleep(0.4)
@@ -195,38 +209,81 @@ for rnd in range(1, ROUNDS + 1):
         if not rebooted and flood_caps < 3:
             print(f'round {rnd}: no reboot in window', flush=True)
         time.sleep(2)
-        print(f'round {rnd}: FBDBG pre-try', flush=True)
         # v1.89.79 [fbuf] 轮末回收：pmemsave 取证缓冲区，据头内 KASLR
         # 基址 P 换算 fx_t_lit 物理地址（= P + 0x343a8）再直读真实
         # 内存 64B——fbuf 记录（客户机 CPU 读值）vs pmemsave 直读
         # （QEMU 进程真实内存）对比 = 读伪象终章判别。
         try:
-            _m2 = mon_with_retry(MON)
-            # 同上：HMP pmemsave 相对路径（QEMU cwd=OS），_fb 保绝对路径供宿主侧判存
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
+            _m2 = m
             _fbrel = f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_fbuf.bin'
             _fb = f'{LOGS}/hunt{MEM}_{_runid_now}_{rnd}_fbuf.bin'
-            _m2.cmd(f'pmemsave 0x180000 4096 {_fbrel}')
+            _r1 = _m2.cmd(f'pmemsave 0x180000 4096 {_fbrel}')
+            print(f'round {rnd}: pmemsave fbuf 回包尾: {_r1[-120:]!r}', flush=True)
             time.sleep(0.6)
+            if not os.path.exists(_fb):
+                print(f'round {rnd}: fbuf 文件未落盘（pmemsave 未生效）', flush=True)
             if os.path.exists(_fb):
                 import struct as _st
                 _d = open(_fb, 'rb').read(16)
                 if _d[0:4] == b'FUH1':
                     _P = _st.unpack('<I', _d[8:12])[0]
                     # fx_t_lit 物理偏移每班从符号表解析（v1.89.79 实锤
-                    # 硬编码 0x343a8 随 rodata 增长失效：79 系已是 0x344c8）
+                    # 硬编码 0x343a8 随 rodata 增长失效：79 系已是 0x344c8）。
+                    # v1.89.80（10:23 班实锤）：换算必须 +0x1000——stage2
+                    # 从 0x8000 起整拷（垫区 4KB + 内核文件），内核文件落
+                    # [P+0x1000,...)，且 FILL_KPT 的 PTE 公式就是
+                    # P+(vaddr-KLINK)+0x1000（v1.67.1 补回那一页）。
+                    # r18981a_1 kimg.bin 实证：[fx] t= 在物理 P+0x354c8，
+                    # 旧式 P+0x344c8 读到的是 .rodata 指针表（litreal 假
+                    # 阳性「指针数组」的根因）。
                     _nm = subprocess.run(f'nm -n {OS}/kernel/kernel.elf | '
                                          'grep " fx_t_lit"', shell=True,
                                          capture_output=True, text=True).stdout
-                    _off = int(_nm.split()[0], 16) - 0x4000000 if _nm.strip() else 0x344c8
+                    _off = int(_nm.split()[0], 16) - 0x4000000 + 0x1000 if _nm.strip() else 0x354c8
                     _lit = _P + _off
-                    _m2.cmd(f'pmemsave {_lit:#x} 64 '
+                    _r2 = _m2.cmd(f'pmemsave {_lit:#x} 64 '
                             f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_litreal.bin')
+                    print(f'round {rnd}: pmemsave litreal 回包尾: {_r2[-120:]!r}', flush=True)
                     time.sleep(0.4)
+                    # v1.89.80（08:23 班）：终章判别 v2——不再信单点换算，
+                    # 直接 pmemsave 整个内核镜像物理区 [P, P+0x40000)
+                    # （kernel.bin 226040B=0x3723A，0x40000 覆盖有余）。
+                    # 宿主侧自证：dump 内 0x344c8 偏移处应恰为 "[fx] t="
+                    # （=换算对）；再看该处 16 字节 vs 静态基线、全 dump
+                    # 搜 0x5B 洪流特征——物理真相一次拿全，P 对不对同场
+                    # 对账（r18980a_1 litreal 读出指针表、三路客户机读全
+                    # 净，单点换算已不可信）。
+                    _dump = f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_kimg.bin'
+                    _r3 = _m2.cmd(f'pmemsave {_P:#x} 0x40000 {_dump}')
+                    print(f'round {rnd}: pmemsave kimg 回包尾: {_r3[-120:]!r}', flush=True)
+                    time.sleep(1.2)
                     print(f'round {rnd}: fbuf 回收 OK (KASLR P={_P:#x} lit_off={_off:#x})', flush=True)
                 else:
                     print(f'round {rnd}: fbuf 魔数缺失（内核未写或未跑到位）', flush=True)
         except Exception as e:
             print(f'round {rnd}: fbuf 轮末回收失败 {e!r}', flush=True)
+        # 12:23 班 jitdump：r19009a_1/r19010a_1 两轮一致——42 采样 rip 冻结
+        # 在 0x402476d（JIT 预约窗，非 firefox-bin PIE 区），44 阻塞 rip=
+        # 0x4007bd4。用户区恒等映射（vm.c pd[i]=i<<21），pmemsave 物理直读
+        # 即虚拟地址内容；各抓 0x200 覆盖卡点前后，宿主侧 objdump 反汇编。
+        try:
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
+            _m3 = m
+            for _tag, _addr in (('jit42', 0x4024600), ('jit44', 0x4007a00)):
+                _rel = f'ff_case_logs/hunt{MEM}_{_runid_now}_{rnd}_{_tag}.bin'
+                _jp = f'{LOGS}/hunt{MEM}_{_runid_now}_{rnd}_{_tag}.bin'
+                _rj = _m3.cmd(f'pmemsave {_addr:#x} 0x200 {_rel}')
+                print(f'round {rnd}: pmemsave {_tag} 回包尾: {_rj[-120:]!r}', flush=True)
+                time.sleep(0.4)
+                if os.path.exists(_jp) and os.path.getsize(_jp) == 0x200:
+                    print(f'round {rnd}: {_tag} 落盘 OK (512B)', flush=True)
+                else:
+                    print(f'round {rnd}: {_tag} 文件未落盘或尺寸异常', flush=True)
+        except Exception as e:
+            print(f'round {rnd}: jitdump 回收失败 {e!r}', flush=True)
     except Exception as e:
         print(f'round {rnd}: DRIVER ERROR {e!r}（继续下一轮）', flush=True)
     finally:
@@ -267,6 +324,8 @@ for rnd in range(1, ROUNDS + 1):
         # ——归档 gz 都完成了却死在 ctx 提取，r2~r6 全没跑）。改流式
         # 有界窗口：只保留最近 7 行，逐行扫 cpu_reset。
         try:
+        # v1.91（0 点任务单 12-18）：+smep,+smap 让 CPUID leaf7 报告两特性，
+        # CR4 写 bit20/21 不再触发保留位 #GP；TCG 对两特性有运行时模拟。
             import gzip as gz
             opener = gz.open if os.path.exists(f'{LOGS}/{tag}_int.log.gz') else open
             resets = 0

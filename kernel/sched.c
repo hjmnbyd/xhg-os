@@ -533,8 +533,10 @@ void ap_frame_check_fail(u64 *frame) {
 
 static u64 do_sched_tick(int core, u64 rsp) {
     irq_eoi();                   /* v1.63：应答统一走 LAPIC（IOAPIC 模式）或 8259 */
-    if (core == 0) sys_ticks++;
-    else ap_ticks++;             /* v1.62 起的心跳账本：AP 每 tick 记一拍 */
+    if (core == 0) {
+        sys_ticks++;
+        futex_q_tick();          /* v1.91.9：futex 超时挂号到期点名唤醒 */
+    } else ap_ticks++;           /* v1.62 起的心跳账本：AP 每 tick 记一拍 */
     /* v1.89.42：AP 每 tick 重载 CR3 兜底——内核页表运行期变更（用户
      * 程序装载/堆增长/页表池分配）从不向 AP 击落，AP 自蹦机时代后
      * 也不重载 CR3，陈旧翻译在 v1.89.41 给 AP 开缓存后即刻化
@@ -554,7 +556,10 @@ static u64 do_sched_tick(int core, u64 rsp) {
                                      正确账目：返回值须指向 skip 槽（call 压入的
                                      返回地址位），桩再 +8 跳过才落在 r15 槽。 */
     int cur = cur_core[core];
-    ts_audit();                  /* v1.89.34 [ts]：任务表哨兵，抓 rsp 账本变坏 */
+    /* v1.89.95 [ts] 暂停（r19003a 教训）：其 hex 打印与 [fdump] 一道
+     * 触发 [fld] 洪流断路器掐断串口，[pfR] 零命中。i=2 rsp=0x3e58c78
+     * 落 proc.c kmalloc 栈（白名单外）属已知第二类缺口，非新踩踏。 */
+    /* ts_audit(); */            /* v1.89.34 [ts]：任务表哨兵，抓 rsp 账本变坏 */
     if (core == 0 && (sys_ticks & 31) == 0)
         proc_kn_audit();         /* v1.89.54 [kn]：内核栈底金丝雀抽查 */
     /* v1.89.68 [txt] 内核文本金丝雀：r18967tx r1 实锤内核代码页运行期被
@@ -905,6 +910,10 @@ static u64 do_sched_tick(int core, u64 rsp) {
             serial_puts(blocked[cur] ? " blk\n" : " run\n");
             hb_last_beat = g_serial_beat;           /* 自己的输出不算活动 */
         }
+        /* v1.90.x（18:23 班）：[urip] 全任务 RIP 采样器退役——glxtest 案
+         * 04:23 班定谳（exec 成功进用户态后零 syscall 整窗不退）后使命
+         * 完成；为 [tls]/[mm] 探针腾 0x4037000 页界硬能力空间，账本可
+         * 随时回植（v1.89.84 原样见 git 外备份 /tmp/urip_block.txt）。 */
     }
     /* v1.89.29 [sk] 探针入场上量：[stv] 饥饿告警块暂时摘除让出
      * 0x3D000 硬能力空间（v1.89.21 摘 [it] 先例）。[stv] 与本轮
@@ -974,6 +983,19 @@ static u64 do_sched_tick(int core, u64 rsp) {
        curp/内核栈指针（proc.c 的全局是单核时代的账本） */
     if (tasks[prev].proc != tasks[cur].proc)
         proc_switch_context(tasks[prev].proc, tasks[cur].proc);
+    /* v1.89.86 [fst] exec 后首调度拍：exec 成功（[ex] r=0）≠已调度
+     * （04:23 班 [urip] 定谳 glxtest 用户态首拍从未出现）。任务首次
+     * 被调度上台时打现场一拍并销账——rip 应为用户入口（如 glxtest
+     * 0x1002390）；整窗无 [fst]=exec 后从未上台，sysret/CR3 路径查。 */
+    if (tasks[cur].proc && ((struct proc *)tasks[cur].proc)->exec_fresh) {
+        u64 *FF = (u64 *)tasks[cur].rsp;
+        struct proc *FP = (struct proc *)tasks[cur].proc;
+        ptag("[fst] pid=", FP->pid);
+        ptag(" rip=", FF[16]);
+        ptag(" cs=", (int)FF[17]);
+        serial_puts("\n");
+        FP->exec_fresh = 0;
+    }
     FRAME_CHECK("resume", cur, (u64 *)tasks[cur].rsp);
     return tasks[cur].rsp;
 }

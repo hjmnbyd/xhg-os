@@ -65,6 +65,7 @@ global start_task
 global pf_stub
 global default_stub
 global default_stub_ec
+global db_stub            ; v1.89.99：向量 1 #DB（单步重布防）
 extern default_handler
 ; v1.89.45 [nest] 异常嵌套抓捕：r0061 判读⑤——三轮异常风暴终点 IP 恒=
 ; default_stub_ec 入口（桩内再异常→DF→Triple，第一现场被风暴抹掉）。
@@ -75,6 +76,7 @@ extern default_handler
 extern g_exc_nest
 extern exc_nest_dump
 extern proc_autopsy       ; v1.89.56：崩场体检直挂兜底桩（[fx] 盲区补）
+extern db_handler         ; v1.89.99：#DB 单步重布防（[wpd] 写者序列）
 section .data
 align 8
 exc_zero_idt:   dw 0            ; limit=0
@@ -93,6 +95,34 @@ kb_stub:
     push r10
     push r11
     call kb_handler
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    KPTI_EXIT
+    iretq
+
+; v1.89.99 — #DB 桩（向量 1，无错误码，帧同 kb_stub）：
+; [wpd] 单步重布防用。#PF 返回时置 TF，写退役后指令边界进这里，
+; db_handler 重新上 RO 并清 TF。非布防期 #DB 走 default_handler 兜底。
+db_stub:
+    KPTI_ENTER
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rdi, rsp
+    call db_handler
     pop r11
     pop r10
     pop r9

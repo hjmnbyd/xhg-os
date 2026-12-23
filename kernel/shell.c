@@ -1020,16 +1020,12 @@ static void run_cmd(char *line) {
             printf("          install <lba|/file> <name> (register a command)\n");
             printf("          linux (run a real Linux ELF)\n");
             printf("          linux2 (run a glibc-compiled C program)\n");
-            printf("          linux3 (glibc interactive: type your name)\n");
             printf("          linux4 (glibc processes: fork/exec/wait/kill)\n");
-            printf("          linux5 (glibc files: fopen on MFS)\n");
             printf("          linux6 (dynamic linking: ld.so at work)\n");
             printf("          linux7 (glibc networking: real sockets)\n");
             printf("          linux8 (glibc pipes: pipe/fork/dup2/exec)\n");
-            printf("          linux10 (glibc dirs: mkdir/rename/readdir)\n");
             printf("          linux11 (glibc env: getenv/execve envp)\n");
           printf("          linux12 (glibc signals: sigaction/kill/mask)\n");
-          printf("          linux13 (glibc termios: echo/canon/isig)\n");
           printf("          linux14 (glibc dlopen: runtime plugins)\n");
           printf("          linuxsch (glibc scheduler demo: real wait4 + futex wake)\n");
             printf("          (linux series and busybox need uid 1000: su 1000 first)\n");

@@ -94,7 +94,7 @@ entry16:
     mov word [s2_dap_count], 1
     mov word [s2_dap_seg], 0
     mov word [s2_dap_off], 0x5A00
-    mov dword [s2_dap_lba], 453
+    mov dword [s2_dap_lba], 461
     mov dl, [0x5818]
     mov si, s2_dap
     mov ah, 0x42
@@ -388,7 +388,7 @@ entry32:
     ; 的 KEND 关卡保证镜像永不越界）。v1.89.36：内核再长高，PT 区
     ; 挪到 0x3E000/0x3F000/0x40000（装载上限 0x3E000，build.sh 关卡
     ; 同步；0x40000 以上空闲）。v1.89.58：内核再长（每核 TSS+AP 专用
-    ; IST1 栈），PT 区挪到 0x41000/0x42000/0x43000（装载上限 0x3F800，
+    ; IST1 栈），PT 区挪到 0x42000/0x43000/0x44000（装载上限 0x3F800，
     ; boot.asm 补第十二段 LBA 433~439，封印 440 不动）。低 2MB 保持
     ; 大页恒等——stage2
     ; 自己（0x8000）、信箱、字体、AP 蹦床都在这，不用搬家续命。
@@ -426,14 +426,14 @@ entry32:
     cmp ecx, 512
     jb %%fill_pt
 %endmacro
-    FILL_KPT 0x41000, 0x4000000   ; PD[32]：内核 0x4000000~0x4200000
-    FILL_KPT 0x42000, 0x4200000   ; PD[33]：内核 0x4200000~0x4400000
-    FILL_KPT 0x43000, 0x4400000   ; PD[34]：内核 0x4400000~0x4600000
+    FILL_KPT 0x42000, 0x4000000   ; PD[32]：内核 0x4000000~0x4200000
+    FILL_KPT 0x43000, 0x4200000   ; PD[33]：内核 0x4200000~0x4400000
+    FILL_KPT 0x44000, 0x4400000   ; PD[34]：内核 0x4400000~0x4600000
 
     ; --- 页目录 32/33/34 号挂细页表，刷 CR3 ---
-    mov dword [0x3000+32*8], 0x41003
-    mov dword [0x3000+33*8], 0x42003
-    mov dword [0x3000+34*8], 0x43003
+    mov dword [0x3000+32*8], 0x42003
+    mov dword [0x3000+33*8], 0x43003
+    mov dword [0x3000+34*8], 0x44003
     mov eax, 0x1000
     mov cr3, eax                  ; 刷 TLB：从这条指令起走新地图
 
@@ -507,7 +507,7 @@ stat_save:
     mov word [s2_dap_count], 1
     mov word [s2_dap_seg], 0x0000
     mov word [s2_dap_off], 0x5A00
-    mov dword [s2_dap_lba], 453
+    mov dword [s2_dap_lba], 461
     mov dl, [0x5818]
     mov si, s2_dap
     mov ah, 0x43                 ; 扩展写

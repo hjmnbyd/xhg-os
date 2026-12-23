@@ -74,9 +74,9 @@ u64 kpti_build_shadow(u64 kern_cr3) {
     sPML4[0]  = (base + 0x1000) | 0x007;   /* P|RW|US */
     sPDPT[0]  = (base + 0x2000) | 0x007;   /* P|RW|US */
     sPD[0]    = 0x83UL;                    /* 低 2MB 恒等大页（信箱/VGA/字体） */
-    sPD[32]   = 0x41000UL | 0x003;         /* v1.89.58：PT 区再上挪，给内核装载镜像让路 */
-    sPD[33]   = 0x42000UL | 0x003;         /* 内核 0x4200000~0x4400000 */
-    sPD[34]   = 0x43000UL | 0x003;         /* 内核 0x4400000~0x4600000 */
+    sPD[32]   = 0x42000UL | 0x003;         /* v1.89.58：PT 区再上挪，给内核装载镜像让路 */
+    sPD[33]   = 0x43000UL | 0x003;         /* 内核 0x4200000~0x4400000 */
+    sPD[34]   = 0x44000UL | 0x003;         /* 内核 0x4400000~0x4600000 */
     for (int i = 1; i <= 26; i++)          /* v1.71：整块用户区 pd[1..26] */
         sPD[i] = srcPD[i];
     /* v1.79 M5：B 区（0x8000000+，pd[0x40..]）也归用户区——不抄的话
@@ -116,9 +116,30 @@ u64 kpti_shadow_main(void) {
     return SBASE_MAIN;
 }
 
+/* v1.91.5 晨场班诊断：四级 walk 打印（定位 enter_user 取指 RSVD 污染层）。
+ * VA==PA 恒等可达：主影子在 pd[31] 大页、子影子在 arena 恒等窗口。 */
+void kpti_walk_dump(u64 cr3, u64 va, const char *tag) {
+    u64 pml4e = ((u64 *)(cr3 & ~0xFFFUL))[(va >> 39) & 0x1FF];
+    u64 pdpt  = pml4e & 0x000FFFFFFFFFF000UL;
+    u64 pdpte = pdpt ? ((u64 *)pdpt)[(va >> 30) & 0x1FF] : 0;
+    u64 pd    = pdpte & 0x000FFFFFFFFFF000UL;
+    u64 pde   = pd ? ((u64 *)pd)[(va >> 21) & 0x1FF] : 0;
+    serial_puts("[wk] "); serial_puts(tag);
+    serial_puts(" cr3=");  serial_puthex64(cr3);
+    serial_puts(" pml4e="); serial_puthex64(pml4e);
+    serial_puts(" pdpte="); serial_puthex64(pdpte);
+    serial_puts(" pde=");   serial_puthex64(pde);
+    if (pde & 0x80) { serial_puts(" PS1\n"); return; }
+    u64 pt  = pde & 0x000FFFFFFFFFF000UL;
+    u64 pte = pt ? ((u64 *)pt)[(va >> 12) & 0x1FF] : 0;
+    serial_puts(" pte=");   serial_puthex64(pte);
+    serial_puts("\n");
+}
+
 void kpti_init(void) {
     kpti_build_shadow(0x1000UL); /* 主空间影子（vm_init 之后调用，用户 PD 项已就位） */
     kpti_kcr3 = 0x1000UL;
     kpti_ucr3 = SBASE_MAIN;      /* 开机默认主空间；调度器随后接管 */
     kpti_on = 1;
+    kpti_walk_dump(SBASE_MAIN, 0x4021000UL, "boot"); /* v1.91.5 基线 */
 }

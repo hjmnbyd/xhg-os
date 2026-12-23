@@ -247,6 +247,66 @@ u64 elf_load_interp(u32 lba, u64 base) {
 
     u64 max_end = load_segments(lba, eh, base, INTERP_BASE, INTERP_BASE + 0x400000UL);
     if (!max_end) return 0;
+    /* v1.89.98 段风暴修法（夜场圆桌定案）：把 .dynamic 所在页映射
+     * 只读——glibc 见 l_ld_readonly=1 走访问时加基址路径，就地
+     * 调整（双加根源）被跳过，双加物理不可能。保守起见本版只改
+     * 解释器，exe 的 .dynamic 是否同改上圆桌定。若 glibc 仍尝试
+     * 就地写，[wpd] 陷阱逐笔留痕、v1.89.99 单步放行不卡死。 */
+    {
+        const u8 *ip = (const u8 *)eh + eh->phoff;
+        for (int i = 0; i < eh->phnum; i++, ip += eh->phentsize) {
+            const struct elf_phdr *dp = (const struct elf_phdr *)ip;
+            if (dp->type != 2) continue;             /* PT_DYNAMIC */
+            u64 dva = base + dp->vaddr;
+            vm_user_dyn_readonly(dva, dp->memsz);
+            serial_puts("[dynro] va="); serial_puthex64(dva);
+            serial_puts(" sz="); serial_puthex64(dp->memsz);
+            serial_puts("\n");
+            break;
+        }
+    }
+    /* v1.89.96 [dchk] 段风暴根源判别探针：装完后回读 .dynamic 的
+     * DT_RELA/DT_RELR d_ptr（文件原值 0xd60/0xda8，vaddr==文件偏移）。
+     * 若读回已是 0x800da8 级单加态 = 重装不完整、残留上一任 ld.so
+     * 自举已调整的值（本次自举再加基址即成 0x1000da8 双加态）；
+     * 若 = 文件原值 = 装载新鲜，双加发生在 glibc 自举内部，需
+     * [wpf] 写者陷阱抓第二遍调整者。 */
+    {
+        volatile u64 *prela = (volatile u64 *)(base + 0x37ed0UL);
+        volatile u64 *prelr = (volatile u64 *)(base + 0x37f50UL);
+        serial_puts("[dchk] rela="); serial_puthex64(*prela);
+        serial_puts(" relr="); serial_puthex64(*prelr);
+        serial_puts("\n");
+    }
+    /* v1.90.00 [rtchk] RELR 表首查探针：跳转前 dump 运行时内存
+     * base+0xda8..0xdd0（RELR 表头 5 字，文件基准 36370/37d88/3fe001/
+     * 0/0）与 RELRSZ@0x37f60，并回盘重读同偏移逐字比对——
+     * 内存≠盘 = 装载即错（拷贝路径 ffstore_read 嫌疑）；
+     * 内存=盘 = 装载新鲜，表内容系跳转后被改（glibc 自举嫌疑）。 */
+    {
+        volatile u64 *rt = (volatile u64 *)(base + 0xda8UL);
+        serial_puts("[rtchk] mem:");
+        for (int i = 0; i < 5; i++) { serial_puts(" "); serial_puthex64(rt[i]); }
+        serial_puts(" relrsz="); serial_puthex64(*(volatile u64 *)(base + 0x37f60UL));
+        serial_puts("\n");
+        u64 fbuf[5];
+        if (stream_read_d(lba, 0xda8UL, (u8 *)fbuf, 0x28, 0) < 0) {
+            serial_puts("[rtchk] disk reread fail\n");
+        } else {
+            for (int i = 0; i < 5; i++) {
+                if (rt[i] != fbuf[i]) {
+                    serial_puts("[rtchk] MISMATCH w"); serial_putint(i);
+                    serial_puts(" mem="); serial_puthex64(rt[i]);
+                    serial_puts(" disk="); serial_puthex64(fbuf[i]);
+                    serial_puts("\n");
+                }
+            }
+            serial_puts("[rtchk] diskcmp done\n");
+        }
+    }
+    /* v1.89.97 [wpd] 裁决布防：.dynamic 页（0x837000）设 RO 陷阱，
+     * 抓 [dchk] 之后第一个写者——「谁先加 0x800000」的实锤。 */
+    vm_watch_arm_dyn(base + 0x37000UL);
     return base + eh->entry;
 }
 

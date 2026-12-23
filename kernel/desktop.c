@@ -719,6 +719,15 @@ static void draw_desktop(void) {
 /* ---- 主循环 ---- */
 
 void desktop_run(void) {
+    /* v1.89.88 [dr]：desktop_run 入口抓现行——r18993a 定谳 pid=45 被劫持
+     * 在 desktop_run↔mouse_poll 活循环，但 [xs] 全窗零命中（user.asm 两条
+     * 退出路径排除）。此处打进环者身份 + 调用点返回地址：ret 落 shell.c
+     * 两调用点=正常路径；pid=45 且 ret 野=劫持入口锁定。 */
+    serial_puts("[dr] pid=");
+    serial_putint(proc_cur_pid());
+    serial_puts(" ret=");
+    serial_puthex64((u64)__builtin_return_address(0));
+    serial_puts("\n");
     cur_x = FB_W / 2; cur_y = FB_H / 2;  /* 重进桌面光标回正 */
     console_hold(1);                     /* 心跳别往桌面上糊字 */
     mouse_init();

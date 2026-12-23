@@ -23,6 +23,7 @@ extern int80_handler
 extern linux_syscall
 extern user_resume
 extern proc_sig_exit
+extern probe_xs_hit             ; v1.89.87 [xs]：退出路径劫持抓拍（proc.c）
 extern sysc_krsp
 extern sysc_ursp
 extern cur_ursp_slot
@@ -127,7 +128,13 @@ enter_user:
     cli
     push rax
     mov rax, [rel kpti_ucr3]
+    ; v1.91.5：锚点判零——kpti_init 未跑（kpti_ucr3=0）时写 CR3=0
+    ; = 取指走物理 0 垃圾 PML4 = #PF RSVD→#DF→Triple（r18272_1 定谳
+    ; 签名）。锚点未就绪就留在内核 CR3（用户区映射齐全，iretq 照常）。
+    test rax, rax
+    jz .noswap
     mov cr3, rax
+.noswap:
     pop rax
     iretq                        ; 特权级 0 → 3，一去不回头（除非 exit）
 
@@ -198,11 +205,13 @@ int80_stub:
     cli
     push rax
     mov rax, [rel kpti_ucr3]
+    test rax, rax                ; v1.91.5：锚点判零（同 enter_user）
+    jz .noswap80
     mov cr3, rax
+.noswap80:
     pop rax
 .iret_kernel:
     iretq
-
 ; ============================================================
 ; v1.12 — syscall 指令入口（Linux 兼容层）
 ; 与 int 0x80 的三点不同：
@@ -284,7 +293,10 @@ syscall_stub:
     cli
     push rax
     mov rax, [rel kpti_ucr3]
+    test rax, rax                ; v1.91.5：锚点判零（同 enter_user）
+    jz .noswapsc
     mov cr3, rax
+.noswapsc:
     pop rax
     o64 sysret                   ; nasm 写法：REX.W 前缀的 sysret
 .exit_path:
@@ -294,6 +306,10 @@ syscall_stub:
     ; 坑：int 0x80 的 exit 靠 iretq 恢复 rflags（帧里 0x202 开中断）；
     ; syscall 的 exit 没走 sysret，FMASK 清掉的 IF 得自己补回来，
     ; 不然 shell 回来后时钟/键盘中断全哑。
+    ; v1.89.87 [xs]：抓现行——谁走到这（pid/main 即 curp 身份）。
+    ; w=1=.exit_path；此路任务即将终结，寄存器无需保护。
+    mov rdi, 1
+    call probe_xs_hit
     mov rsp, [rel saved_rsp]
     push 0x202
     popf
@@ -327,7 +343,10 @@ child_trampoline:
     cli
     push rax
     mov rax, [rel kpti_ucr3]
+    test rax, rax                ; v1.91.5：锚点判零（同 enter_user）
+    jz .noswapct
     mov cr3, rax
+.noswapct:
     pop rax
     o64 sysret
 
@@ -345,6 +364,9 @@ kill_trampoline:
 ; 换回 shell 的栈、补回 IF、跳 user_resume 打印退出码）。
 ; ============================================================
 exit_to_shell:
+    ; v1.89.87 [xs]：抓现行——w=2=exit_to_shell；同上无需保寄存器。
+    mov rdi, 2
+    call probe_xs_hit
     mov rsp, [rel saved_rsp]
     push 0x202
     popf

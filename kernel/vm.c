@@ -279,7 +279,127 @@ void vm_watch_arm(u64 page) {
     serial_puts("[wpg] p="); serial_puthex64(page); serial_puts("\n");
 }
 
+/* v1.89.97 [wpd] 段风暴裁决陷阱：ld.so .dynamic 页写者陷阱（独立于
+ * [wpf] 的 44 案陷阱页，两陷阱可并存）。elf_load_interp 在 [dchk]
+ * 之后对 .dynamic 所在页（0x837000）布防，抓 [dchk] 之后第一个写
+ * 者——r19004a 定谳「双加发生在 [dchk]（exec 时）与 RELR 循环之
+ * 间、且 RELR 循环读的是双加后的内存原值」，第一个写者 RIP 即「
+ * 谁先加 0x800000」的实锤。 */
+u64 g_dyn_watch = 0;
+int g_dyn_writes = 0;                /* v1.89.98：本轮装载写者计数（[wdg] 时清零） */
+
+void vm_watch_arm_dyn(u64 page) {
+    u64 pt = user_pt_for(page);
+    if (!pt) return;
+    u64 *e = &((u64 *)pt)[(page >> 12) & 0x1FF];
+    u64 phys = *e & 0x000FFFFFFFFFF000UL;
+    if (!phys) return;
+    *e = phys | 0x005UL;             /* P|USER，收 W（数据只读陷阱） */
+    g_dyn_watch = page;
+    g_dyn_writes = 0;                /* v1.89.98：每次装载独立 48 发预算 */
+    vm_reload_cr3();
+    serial_puts("[wdg] p="); serial_puthex64(page); serial_puts("\n");
+}
+
+/* v1.89.98 段风暴修法（夜场圆桌定案）：把 [va,va+len) 覆盖的页上
+ * RO 锁（P|USER，收 W 收 NX）。装载器把 .dynamic 页只读化——
+ * glibc 对只读 .dynamic 走访问时加基址路径（l_ld_readonly=1），
+ * 就地调整（双加根源）被跳过。若 glibc 仍尝试就地写，[wpd] 陷阱
+ * 逐笔留痕、v1.89.99 单步放行不卡死，r19006a 直接裁决。 */
+void vm_user_dyn_readonly(u64 va, u64 len) {
+    if (!len) return;
+    u64 start = va & ~0xFFFUL;
+    u64 end = (va + len + 0xFFFUL) & ~0xFFFUL;
+    for (u64 a = start; a < end; a += 0x1000) {
+        u64 pt = user_pt_for(a);
+        if (!pt) continue;
+        u64 *e = &((u64 *)pt)[(a >> 12) & 0x1FF];
+        u64 phys = *e & 0x000FFFFFFFFFF000UL;
+        if (phys) *e = phys | 0x005UL;
+    }
+    vm_reload_cr3();
+}
+
+/* v1.89.99 #DB 单步重布防：[wpd] 命中时放行写（恢复 RW）并置 TF，
+ * 写退役后 #DB 进这里——重新上 RO、清 TF，写者无感继续跑。
+ * r19006a_1 教训：页常驻 RO 会让同一笔写永远不能退役（同写者
+ * n=1..9 死循环打爆串口断路器）。db_stub 帧布局（无错误码）：
+ * 0-8=rax rcx rdx rsi rdi r8-r11，9=rip 10=cs 11=rflags。 */
+int g_dyn_rearm = 0;
+void default_handler(u64 *sp, int has_ec);   /* 兜底在 vm.c 后段 */
+
+void db_handler(u64 *frame) {
+    if (g_dyn_rearm) {
+        g_dyn_rearm = 0;
+        if (g_dyn_watch) {
+            u64 pt = user_pt_for(g_dyn_watch);
+            if (pt) {
+                u64 *e = &((u64 *)pt)[(g_dyn_watch >> 12) & 0x1FF];
+                u64 phys = *e & 0x000FFFFFFFFFF000UL;
+                if (phys) *e = phys | 0x005UL;   /* 重新上 RO */
+            }
+        }
+        frame[11] &= ~0x100UL;                   /* 清 TF，单步结束 */
+        vm_reload_cr3();
+        return;
+    }
+    default_handler(frame, 0);   /* 非我方 TF：兜底验尸 */
+}
+
+/* v1.91：SMEP/SMAP 自测探针（0 点任务单）。PD[33] 临时改 U=1，
+ * 内核态执行/读取应 #PF，pf_handler arm 分支恢复继续。 */
+static volatile int g_pf_probe_arm;
+static volatile int g_pf_probe_hit;
+static volatile int g_pf_probe_mode;
+static u64 g_pf_probe_ret;
+
+#define PROBE_PAGE 0x3000000UL   /* v1.91.3：用户区 U=1 细页表页（PD[24]/UPT t=23） */
+
+static void pf_handler_impl(u64 *sp);
+
+static void vm_smep_smap_probe(int has_smep, int has_smap) {
+    /* v1.91.5：探针整体退役，只留 cpuid 报告。两批实锤+本班新证：
+     * ① QEMU 8.2.2 TCG 对 SMEP/SMAP 均不强制（0 点班 r19246_1/
+     *    r19247_1：探针页 ud2 真执行 v=06、U=1 页内核读不进 #PF），
+     *    「QEMU 验收」判据不可达；
+     * ② ud2 走 6 号门兜底回 shell 会把 vm_init 中途劫走——kpti_init
+     *    从未执行、kpti_ucr3 保持 0，第一次 enter_user 写 CR3=0 即
+     *    Triple（r18272_1 全系新崩根因，晨场班定谳）；
+     * ③ 本班 r19303 新证：CR4.SMAP 置位后，TCG 对 RMW 清零路径
+     *    （and qword [user_page],0）按 SMAP 拦截（e=0001 现行读
+     *    签名），而普通读不拦——执行与否看 TCG 路径心情，内核
+     *    清零/装载/auxv 全部无 stac 纪律，位一置就是随机雷。
+     * 结论：QEMU 下两位都不置（v1.90 口径），真机启用等 stac
+     * 纪律全量审计后另立任务。 */
+    serial_puts("[smap] ");
+    serial_puts(has_smap ? "NO\n" : "cpuid-no\n");
+    serial_puts("[smep] ");
+    serial_puts(has_smep ? "NO\n" : "cpuid-no\n");
+}
+
 void pf_handler(u64 *sp) {
+    struct pf_frame *f = (struct pf_frame *)sp;
+    /* v1.91：SMAP 收口——探针/验尸读用户区全程开 AC；fatal 不收口。 */
+    asm volatile("stac");
+    /* v1.91：probe 恢复分支——arm 期间 #PF 恢复到预存点继续。 */
+    if (g_pf_probe_arm) {
+        g_pf_probe_arm = 0; g_pf_probe_hit = 1;
+        if (g_pf_probe_mode == 2) {      /* SMAP 探针：临时关位重执行读 */
+            u64 c4;
+            asm volatile("mov %%cr4,%0" : "=r"(c4));
+            asm volatile("mov %0,%%cr4" :: "r"(c4 & ~(1UL << 21)));
+            g_pf_probe_arm = 1;
+            return;                      /* 不改 rip，重执行那条读 */
+        }
+        f->rip = g_pf_probe_ret;
+        asm volatile("clac");
+        return;
+    }
+    pf_handler_impl(sp);
+    asm volatile("clac");
+}
+
+static void pf_handler_impl(u64 *sp) {
     struct pf_frame *f = (struct pf_frame *)sp;
     u64 cr2;
     asm volatile("mov %%cr2, %0" : "=r"(cr2));
@@ -287,6 +407,65 @@ void pf_handler(u64 *sp) {
     /* v1.89.79 [fbuf] 风暴拍 'S'：每个 #PF 进门先记 fx_t_lit 内存
      * 读值（风暴 2 波/轮全经 pf_stub，环形留最后 127 拍）。 */
     fbuf_put(0x53, fx_t_lit, 16);
+
+    /* v1.89.97 [wpd] 段风暴裁决陷阱：ld.so .dynamic 页（0x837000）
+     * 写者序列。v1.89.98 多次化：r19005a 实测一次性陷阱被开机自测的
+     * ld.so 消耗（[wpd] 只拍到首写者 ld.so+0x20233），glxtest 那遍
+     * 的写者序列全盲；而 [dchk] 两轮均文件原值 + [pfD] 风暴现场双加
+     * 态（DT_RELR=0x1000da8）把「第二次加基址」挤在自举内部——
+     * 需要整段写者序列（rip+旧值）才能定位第二遍调整者。改为每轮
+     * 装载 48 发预算：命中只记 n/cr2/rip/old，页保持 RO 让写重执行，
+     * 打满 48 发恢复 RW 撤防（[wpdX]），防自举写爆串口。[wpdD] 全量
+     * 快照只在每轮首写打一份。 */
+    if (g_dyn_watch && (f->err & 0x3) == 0x3
+        && (cr2 & ~0xFFFUL) == g_dyn_watch) {
+        g_dyn_writes++;
+        serial_puts("[wpd] n="); serial_putint(g_dyn_writes);
+        serial_puts(" cr2="); serial_puthex64(cr2);
+        serial_puts(" rip="); serial_puthex64(f->rip);
+        serial_puts(" old="); serial_puthex64(*(volatile u64 *)cr2);
+        serial_puts("\n");
+        if (g_dyn_writes == 1) {
+            serial_puts("[wpdD]");
+            for (int i = 0; i < 18; i++) {
+                serial_putc_s(' ');
+                serial_puthex64(*(volatile u64 *)(0x837e58UL + (u64)i * 16));
+                serial_puts(":");
+                serial_puthex64(*(volatile u64 *)(0x837e58UL + (u64)i * 16 + 8));
+            }
+            serial_puts("\n");
+        }
+        if (g_dyn_writes >= 48) {
+            u64 wpt = user_pt_for(g_dyn_watch);
+            if (wpt) {
+                u64 *we = &((u64 *)wpt)[(g_dyn_watch >> 12) & 0x1FF];
+                u64 wphys = *we & 0x000FFFFFFFFFF000UL;
+                *we = wphys | 0x007UL;
+            }
+            g_dyn_watch = 0;
+            g_dyn_rearm = 0;
+            serial_puts("[wpdX] cap 48\n");
+            vm_reload_cr3();
+            return;                  /* 撤防，写者无感 */
+        }
+        /* v1.90.02 隔离变体A（摘 v1.89.99 单步重布防）：首写命中即
+         * 恢复 RW 撤防（[wpdX] one-shot，回到 v1.89.97 语义）——
+         * 无 TF 窗口、无 #DB 重布防。判据：若 exit 127 消失（对照
+         * r19005a 同位置成功），则 127 系 v1.89.99 TF 竞态引入。 */
+        {
+            u64 wpt = user_pt_for(g_dyn_watch);
+            if (wpt) {
+                u64 *we = &((u64 *)wpt)[(g_dyn_watch >> 12) & 0x1FF];
+                u64 wphys = *we & 0x000FFFFFFFFFF000UL;
+                *we = wphys | 0x007UL;
+            }
+            g_dyn_watch = 0;
+            g_dyn_rearm = 0;
+            serial_puts("[wpdX] one-shot\n");
+            vm_reload_cr3();
+            return;                  /* 撤防，写者无感 */
+        }
+    }
 
     /* v1.89.93 [wpf] 44 悬案写者陷阱：44 等 0x15312xxx 页上的
      * 0xffffffff（r18999a/r19000a 两轮一致，页在 [mm] m=…len=1ff000
@@ -421,33 +600,80 @@ halt:
            err bit0=-present bit1=写 bit4=取指，cr2 直接指认肇事页。 */
         serial_puts(" cr2="); serial_puthex64(cr2);
         serial_puts(" err="); serial_puthex64(f->err);
+        /* 临时诊断（验收后撤）：全帧关键位 + 现场指令字节双读 */
+        serial_puts("\n[diag2] cs="); serial_puthex64(f->cs);
+        serial_puts(" rfl="); serial_puthex64(f->rflags);
+        serial_puts(" rsp="); serial_puthex64(f->rsp);
+        serial_puts(" ss="); serial_puthex64(f->ss);
+        serial_puts("\n[diag3] @rip:");
+        {   volatile const u8 *p = (volatile const u8 *)f->rip;
+            for (int k = 0; k < 12; k++) {
+                u8 b1 = p[k]; u8 b2 = p[k];
+                serial_putc_s(' ');
+                serial_putc_s("0123456789ABCDEF"[(b1 >> 4) & 0xF]);
+                serial_putc_s("0123456789ABCDEF"[b2 & 0xF]);
+                if (b1 != b2) { serial_putc_s('!'); }
+            }
+        }
         serial_puts("\n");
+        /* v1.91：[pfR]/[pfD] RELR/段风暴案探针整体退役（两案均已收官
+         * 翻篇，腾 R E 段页界给 SMEP/SMAP 落码；判读先例见 18:23 班
+         * [urip]/[rtchk2] 退役）。 */
         /* v1.89.55：ld.so RELR 案（0x20497）专用倾倒整体退役——r8/r14/
          * r11/r12/r13、regs2 全寄存器、tbl@rcx 表倾倒、[pf]d 判别位
          * （v1.89.18 改写证伪定案、r6 现行落证后全案自洽结案），给
          * [fx] 崩场验尸腾 0x3E000 装载空间；通用 rip/task/cr2/err 行
          * 保留，寄存器细节由 [fx] 现场接棒。 */
     }
-    /* v1.86 接手调试：MOZ_CRASH 原因字符串。gMozCrashReason 运行时地址
-       = libxul 基址 0xACE8000 + vaddr 0xa06f860 = 0x14D57860，
-       崩溃前已写入原因串指针；恒等映射下直接读。 */
+    /* v1.90.x：MOZ_CRASH 原因字符串即时报因（14:23 班令）。gMozCrashReason
+       运行时地址 = libxul 真基址 0xACEC000（r19011a_1 [mm] L455 实测，
+       旧注释 0xACE8000 过时）+ vaddr 0xa06f860 = 0x14D5B860，
+       崩溃前已写入原因串指针；恒等映射下直接读。
+       全链 serial_puts+probe_nib 现算——printf 只画帧缓冲不落串口，
+       停机前串口必须可见报因（逐字节读+现算 hex，无 TCG 读伪象载体）。 */
     {
-        u64 rp = *(const volatile u64 *)0x14D57860UL;
-        printf("[vm]   moz_reason_ptr=%x\n", (u32)rp);
+        /* v1.90.x [tls] TLS 别名探针（18:23 班）：崩时打印崩溃任务与主进程
+         * 各自档案里的 FS 基址——两者相等即「TLS 未每线程独立」实锤；
+         * 不等则该假说对此崩案证伪，转头查 glibc 层。 */
+        struct proc *tls_cp = (struct proc *)proc_cur();
+        struct proc *tls_mp = (struct proc *)proc_by_pid(42);
+        /* 紧凑版：p<pid> <档案FS> m<主进程FS> l<活寄存器FS>——
+         * c==m 且 pid≠42 = 别名实锤；c 对 l 错 = 切换没装载。 */
+        u32 tlo, thi;
+        asm volatile("rdmsr" : "=a"(tlo), "=d"(thi) : "c"(0xC0000100UL));
+        serial_puts("[tls]p");
+        serial_putint(proc_cur_pid());
+        serial_putc_s('c');
+        serial_puthex64(tls_cp ? tls_cp->fs_base : 0);
+        serial_putc_s('m');
+        serial_puthex64(tls_mp ? tls_mp->fs_base : 0);
+        serial_putc_s('l');
+        serial_puthex64(((u64)thi << 32) | tlo);
+        serial_puts("\n");
+        u64 rp = *(const volatile u64 *)0x14D5B860UL;
+        serial_puts("[vm]mrp=");
+        serial_puthex64(rp);
+        serial_puts("\n");
         if (rp >= 0x1000UL && rp < 0x40000000UL) {
             /* 先查二级页表确认 rp 页已映射，再读字符串，避免内核二次缺页 */
             u64 dpe = *(u64 *)(0x3000UL + (rp >> 21) * 8);
             if (dpe & 0x1) {
                 u64 ptb2 = dpe & 0x000FFFFFFFFFF000UL;
                 u64 pte2 = *(u64 *)(ptb2 + ((rp >> 12) & 0x1FF) * 8);
-                printf("[vm]   reason_pte=%x %x\n",
-                       (u32)(pte2 >> 32), (u32)pte2);
+                serial_puts("[vm]pte=");
+                serial_puthex64(pte2);
+                serial_puts("\n");
                 if (pte2 & 0x1) {
                     const volatile u8 *s = (const volatile u8 *)rp;
-                    printf("[vm]   moz_dump@%x:", (u32)rp);
-                    for (int q = 0; q < 48; q++)
-                        printf(" %x", (u32)s[q]);
-                    printf("\n");
+                    serial_puts("[vm]md@");
+                    serial_puthex64(rp);
+                    serial_puts(":");
+                    for (int q = 0; q < 48; q++) {
+                        serial_putc_s(' ');
+                        probe_nib((unsigned)s[q] >> 4);
+                        probe_nib((unsigned)s[q] & 0xF);
+                    }
+                    serial_puts("\n");
                     /* 按 std::string 理解：首 8 字节若是指针再倾倒一层 */
                     u64 dp2 = *(const volatile u64 *)rp;
                     if (dp2 >= 0x1000UL && dp2 < 0x40000000UL) {
@@ -457,10 +683,15 @@ halt:
                             u64 pte3 = *(u64 *)(ptb3 + ((dp2 >> 12) & 0x1FF) * 8);
                             if (pte3 & 0x1) {
                                 const volatile u8 *t = (const volatile u8 *)dp2;
-                                printf("[vm]   moz_indir@%x:", (u32)dp2);
-                                for (int q = 0; q < 48; q++)
-                                    printf(" %x", (u32)t[q]);
-                                printf("\n");
+                                serial_puts("[vm]mi@");
+                                serial_puthex64(dp2);
+                                serial_puts(":");
+                                for (int q = 0; q < 48; q++) {
+                                    serial_putc_s(' ');
+                                    probe_nib((unsigned)t[q] >> 4);
+                                    probe_nib((unsigned)t[q] & 0xF);
+                                }
+                                serial_puts("\n");
                             }
                         }
                     }
@@ -595,11 +826,42 @@ void vm_init(void) {
     /* v1.79 M5：B 区建区（-m 1G 起用，-m 128M 空转） */
     ub_reset_large();
 
-    /* v1.13：开 CR4.OSFXSR。不开它 CPU 对一切 SSE 指令报 #UD——
-       内核 -mno-sse 编译所以从没发现；glibc 程序一上来就 movd xmm。 */
+    /* v1.13：开 CR4.OSFXSR（不开则 SSE 报 #UD）。
+       v1.91（0 点任务单）：补 SMEP/SMAP——Z-OS 对比唯一未落码里程碑。
+       CPUID leaf7 先查（QEMU -cpu core2duo,+smep,+smap），独立置位；
+       内核区 U=0 故 SMEP 不伤内核执行；SMAP 由 syscall/pf_handler
+       的 stac 收口。 */
+    /* v1.91.1 时序修复：pf 门必须先于探针安装——原在 vm_init 末尾
+     * （探针之后），probe 触发的 #PF 落到通用兜底桩被吃掉，探针
+     * 恢复点永远走不到（成功批缺 [smep]/[smap] 的根因，r182231
+     * 128M 批速败同因）。pf 桩为普通门（ist=0），无 TSS/IST 依赖，
+     * 提前安装安全。 */
+    extern char pf_stub;
+    idt_set_gate(14, &pf_stub);
+
+    u32 eax7, ebx7, ecx7, edx7;
+    eax7 = 7; ecx7 = 0;
+    asm volatile("cpuid" : "+a"(eax7), "=b"(ebx7), "+c"(ecx7), "=d"(edx7));
+    /* v1.91 修正：CPUID leaf7 EBX 位号——SMEP=bit7，SMAP=bit20。
+       原稿误读 bit20/bit21（bit21 实为 AVX512_IFMA），单开 +smap
+       时误判有 SMEP，写 CR4 触发 #GP 三重故障无声重启。 */
+    int has_smep = (int)((ebx7 >> 7) & 1UL);
+    int has_smap = (int)((ebx7 >> 20) & 1UL);
     u64 cr4;
     asm volatile("mov %%cr4, %0" : "=r"(cr4));
-    asm volatile("mov %0, %%cr4" :: "r"(cr4 | (1UL << 9)));
+    cr4 |= (1UL << 9);
+    /* v1.91.5：SMEP/SMAP 位不再置入 CR4——TCG 执行不一致（RMW 路径
+     * 按 SMAP 拦内核清零，普通读不拦，r19303 e=0001 实锤），内核
+     * 摸用户区路径无 stac 纪律，见 vm_smep_smap_probe 注释。 */
+    asm volatile("mov %0, %%cr4" :: "r"(cr4));
+    /* 临时诊断（验收后撤）：CR4 与 CPUID leaf7 EBX 落串口 */
+    {   u64 c4d; asm volatile("mov %%cr4,%0" : "=r"(c4d));
+        serial_puts("[diag] ebx7="); serial_putint((int)ebx7);
+        serial_puts(" cr4hi="); serial_putint((int)(c4d >> 32));
+        serial_puts(" cr4lo="); serial_putint((int)c4d);
+        serial_puts("\n");
+    }
+    vm_smep_smap_probe(has_smep, has_smap);
 
     /* v1.67：内核区三张细页表（PD[8..10]，stage2 已建好并挂上）。
      * KASLR 未启用时（老路）重建恒等映射。 */
@@ -648,9 +910,7 @@ void vm_init(void) {
     cr0 |= (1UL << 16);              /* WP = Write Protect */
     asm volatile("mov %0, %%cr0" :: "r"(cr0));
 
-    /* 挂页错误门（14 号异常） */
-    extern char pf_stub;
-    idt_set_gate(14, &pf_stub);
+    /* 挂页错误门（14 号异常）：v1.91.1 已提前到探针之前 */
 }
 
 /* v1.2：把设备 MMIO 所在的 2MB 映进内核地址空间（P|RW，2MB 大页）。

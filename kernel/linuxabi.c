@@ -473,7 +473,16 @@ static u64 do_mmap(u64 addr, u64 len) {
     if (len == 0) return (u64)-22;              /* -EINVAL */
     len = (len + 0xFFF) & ~0xFFFULL;            /* 按页对齐 */
     if (addr) {                                  /* 带地址：MAP_FIXED 语义 */
-        if (addr < base || addr + len > top) return (u64)-12; /* -ENOMEM */
+        if (addr < base || addr + len > top) {
+            /* v1.90.x [mm] 失败探针（18:23 班）：OOM 案定谳用——失败请求
+             * 的 addr/len/窗口边界一次看清（失败路径原先无声）。 */
+            serial_puts("[mm]FX!"); serial_puthex64(addr);
+            serial_putc_s('l'); serial_puthex64(len);
+            serial_putc_s('b'); serial_puthex64(base);
+            serial_putc_s('t'); serial_puthex64(top);
+            serial_puts("\n");
+            return (u64)-12;                     /* -ENOMEM */
+        }
         /* v1.34：旧映射可能是 RO+X（如上一轮程序的 libc 页），
          * 内核直接写只读页会停机——先按区间解锁成 RW+NX 再清零。 */
         vm_user_reset_range(addr, len);
@@ -485,7 +494,23 @@ static u64 do_mmap(u64 addr, u64 len) {
     }
     if (cur + len > top) {
         /* v1.87：装不下的大额匿名预约走 JIT 预约窗（见上） */
-        if (len >= JIT_RESERVE_MIN) return do_mmap_reserve(len);
+        if (len >= JIT_RESERVE_MIN) {
+            u64 r = do_mmap_reserve(len);
+            if ((long)r < 0) {
+                /* v1.90.x [mm] 失败探针（18:23 班）：第二笔大额预约被拒
+                 * 现行——jit_hi 已占或非 B 区配置，OOM 案头号嫌疑。 */
+                serial_puts("[mm]RJ!"); serial_puthex64(len);
+                serial_putc_s('o'); serial_puthex64(jit_lo);
+                serial_putc_s('i'); serial_puthex64(jit_hi);
+                serial_puts("\n");
+            }
+            return r;
+        }
+        /* v1.90.x [mm] 失败探针：bump 顶到窗底被拒现行。 */
+        serial_puts("[mm]TP!"); serial_puthex64(len);
+        serial_putc_s('c'); serial_puthex64(cur);
+        serial_putc_s('t'); serial_puthex64(top);
+        serial_puts("\n");
         return (u64)-12;
     }
     /* v1.89.13：B 区游标全局化——clone 线程抄走的是创建时刻的
@@ -768,6 +793,7 @@ void linux_exec(u64 entry, u64 brk_start, u64 phdr, u32 phnum) {
     linuxabi_set_brk(brk_start);
     linuxabi_reset_mmap();
     u64 sp = linux_stack_init(entry, phdr, phnum);
+    kpti_walk_dump(kpti_ucr3, 0x4021000UL, "eu"); /* v1.91.5 诊断：进用户前查影子 */
     enter_user(entry, sp);
 }
 
@@ -837,12 +863,14 @@ static struct {
     u64 addr;
     int slot;
     int used;
+    u32 dl;                              /* v1.91.9：截止 tick（0=无限等） */
 } futex_q[FUTEX_Q_N];
 
-static void futex_q_add(u64 addr, int slot) {
+static void futex_q_add(u64 addr, int slot, u32 dl) {
     for (int i = 0; i < FUTEX_Q_N; i++) {
         if (futex_q[i].used && futex_q[i].slot == slot) {
-            futex_q[i].addr = addr;          /* 同任务重复 WAIT：改地址即可 */
+            futex_q[i].addr = addr;      /* 同任务重复 WAIT：改地址即可 */
+            futex_q[i].dl = dl;
             return;
         }
     }
@@ -851,6 +879,7 @@ static void futex_q_add(u64 addr, int slot) {
             futex_q[i].used = 1;
             futex_q[i].addr = addr;
             futex_q[i].slot = slot;
+            futex_q[i].dl = dl;
             return;
         }
     }
@@ -859,6 +888,20 @@ static void futex_q_add(u64 addr, int slot) {
 static void futex_q_del(int slot) {
     for (int i = 0; i < FUTEX_Q_N; i++)
         if (futex_q[i].used && futex_q[i].slot == slot) futex_q[i].used = 0;
+}
+
+/* v1.91.9：时钟 tick 扫描 futex_q——超时挂号到期就点名唤醒等待者
+ * （44 案「WAIT 超时被丢成无限等」修复的唤醒腿）。等待者醒后自查
+ * 截止回 -ETIMEDOUT 并销号；这里只管叫醒，清 dl 防逐 tick 重复点名。
+ * core0 时钟 tick 独家调用（sys_ticks 同源，无跨核账目问题）。 */
+void futex_q_tick(void) {
+    for (int i = 0; i < FUTEX_Q_N; i++) {
+        if (!futex_q[i].used || !futex_q[i].dl) continue;
+        if ((long)(sys_ticks - (u64)futex_q[i].dl) >= 0) {
+            futex_q[i].dl = 0;
+            sched_wake_slot(futex_q[i].slot);
+        }
+    }
 }
 
 /* v1.89.47：任务退场/收尸时清它的全部 futex_q 挂号。
@@ -1383,6 +1426,34 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
                     serial_puts("\n");
                     return (u64)-11;  /* -EAGAIN */
                 }
+                /* v1.91.9：WAIT 超时接 a4（44 案修复，12-22 晚场圆桌
+                 * 批准）。语义坑：op=0 的 a4=相对时长，op=9 的 a4=
+                 * 绝对时刻（无 CLOCK_REALTIME(256) 标志=MONOTONIC，
+                 * 有=REALTIME 墙钟 rtc_wall_secs 换算）。a4=NULL=
+                 * 无限等维持不变。统一换算 sys_ticks 截止（10ms/
+                 * tick），时钟 tick 经 futex_q_tick 点名唤醒，醒后
+                 * 自查截止回 -ETIMEDOUT；值变（EAGAIN）优先于超时。 */
+                u32 fdl = 0;
+                int ftimed = 0;
+                if (a4) {
+                    volatile u64 *ts = (volatile u64 *)a4;
+                    u64 tsec = ts[0], tnsec = ts[1];
+                    if (tnsec > 999999999UL) return (u64)-22;
+                    u64 nt = tsec * 100
+                           + (tnsec + 9999999UL) / 10000000UL;
+                    ftimed = 1;
+                    if (op == 0)                      /* 相对时长 */
+                        fdl = (u32)((long)tsec < 0
+                            ? (u64)sys_ticks : sys_ticks + nt);
+                    else if (!(a2 & 256))             /* MONOTONIC 绝对 */
+                        fdl = (u32)nt;
+                    else {                            /* REALTIME 绝对 */
+                        u64 now = rtc_wall_secs();
+                        fdl = (u32)(tsec <= now ? (u64)sys_ticks
+                            : sys_ticks + (tsec - now) * 100
+                              + (tnsec + 9999999UL) / 10000000UL);
+                    }
+                }
                 int my = sched_cur_task();
                 /* v1.89.27 [fw] 全轨迹探针：每笔 WAIT 挂号留痕（含
                  * uaddr/want），停滞对账时与 [fk]/[wake] 逐笔对上。 */
@@ -1391,17 +1462,15 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
                     serial_puts(" u="); serial_puthex64(a1);
                     serial_puts(" w="); serial_puthex64((unsigned long)want);
                     serial_puts("\n");
-                    futex_q_add(a1, my);
+                    futex_q_add(a1, my, fdl);   /* v1.91.9：挂号带截止 */
                 }
-                /* v1.89.92 [fdump] 44 悬案画像探针：44 等 0x15312ae8
-                 * w=0xffffffff 永无 wake（r18999a/r19000a 两轮一致）。
-                 * 该地址落在 [mm] m=0x152f1000 len=0x1ff000 块内偏移
-                 * 0x21ae8（分配时清零，0xffffffff 是运行期写入）——
-                 * dump 等待地址前后各 128 字节 + 44 用户栈窗（栈址
-                 * 0x3e58d68 取自 int.log 44 现场快照，两轮布局稳定），
-                 * 认 glibc 对象身份与返回地址链。只在这类 WAIT 上
-                 * 触发，不刷屏。 */
-                if (want == 0xffffffffUL && a1 >= 0x15000000ULL
+                /* v1.89.92 [fdump] 44 悬案画像探针（v1.89.95 摘除）：
+                 * r19003a 实测其十六进制倾倒触发 [fld] 洪流断路器
+                 * （caller=serial_puthex64），t=29018 掐断全局串口，
+                 * [pfR] 零命中未到风暴点。画像素材已收（44 等
+                 * 0x153129f8，栈窗返回链 0x4029402/0x4000b78/
+                 * 0x4007a10/0x40215cb），本班让路 [pfR] 通道。 */
+                if (0 && want == 0xffffffffUL && a1 >= 0x15000000ULL
                     && a1 < 0x16000000ULL) {
                     volatile u32 *dp;
                     int row, k;
@@ -1458,14 +1527,37 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
                         return (u64)-4;           /* -EINTR */
                     }
                     if (*w != want) break;        /* 值变了（解锁/退场清 tid） */
+                    /* v1.91.9：超时出口——futex_q_tick 点名（或自己
+                     * 醒来）后到这里，截止已过就摘号回 -ETIMEDOUT。
+                     * 值变检查在其上，EAGAIN 优先级高于超时。 */
+                    if (ftimed && (long)(sys_ticks - (u64)fdl) >= 0) {
+                        if (my >= 0) futex_q_del(my);
+                        serial_puts("[ft] t="); serial_putint(my);
+                        serial_puts("\n");
+                        return (u64)-110;         /* -ETIMEDOUT */
+                    }
                     /* 假醒——glibc 总是先写值后叫醒，正常到不了这；
                      * 万一到了就挂回去接着睡 */
                 }
                 if (my >= 0) futex_q_del(my);
                 return 0;
             }
-            if (op == 1 || op == 10)              /* WAKE / WAKE_BITSET */
+            if (op == 1 || op == 10) {            /* WAKE / WAKE_BITSET */
+                /* v1.91.8 [fko] op 留痕（futex44 作战卡第 3 步，12-22
+                 * 16:23 班执行）：[fk] 只有 uaddr/n/hit，op 立即数此前
+                 * 无处可查——musl 71 处变量 op 定谳缺口。只加打印，
+                 * 不改 WAKE 语义与编排逻辑。 */
+                serial_puts("[fko] t="); serial_putint(sched_cur_task());
+                serial_puts(" op="); serial_putint(op); serial_puts("\n");
                 return (u64)futex_wake_addr(a1, (int)a3);
+            }
+            /* v1.91.8 [fu] 假成功留痕：REQUEUE(3/4)/WAKE_OP(5)/PI 族
+             * (6/7/8/13)/FD(2)/WAITV(31) 此前静默 return 0，火狐实际
+             * 用了哪些操作码无法对账（踩点笔记嫌疑换位定谳数据）。
+             * 打一行即走，语义仍为假成功，不改编排逻辑。 */
+            serial_puts("[fu] t="); serial_putint(sched_cur_task());
+            serial_puts(" op="); serial_putint(op);
+            serial_puts(" u="); serial_puthex64(a1); serial_puts("\n");
             return 0;                             /* REQUEUE 等：先当无事发生 */
         }
     case LNX_GETTID:
@@ -2896,6 +2988,9 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) 
 u64 sysc_log[256];
 int sysc_log_i;
 u64 linux_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) {
+    /* v1.91：SMAP 收口——syscall 直接解引用用户指针，入口开 AC 出口收；
+     * AC 随各执行流 EFLAGS 走，调度切换不串味。 */
+    asm volatile("stac");
     dbg_last_sysc = nr;
     int li = sysc_log_i++ & 255;         /* 调试：环形记录调用号 */
     sysc_log[li] = nr;
@@ -2913,5 +3008,7 @@ u64 linux_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 *frame) {
     u64 ret = syscall_dispatch(nr, a1, a2, a3, a4, frame);
     /* v1.30：信号边界——先投用户 handler（可能改写现场直接进
      * handler），再查致命（老路，可能返回 EXIT 魔数回 shell） */
-    return proc_signal_boundary(frame, ret);
+    ret = proc_signal_boundary(frame, ret);
+    asm volatile("clac");
+    return ret;
 }

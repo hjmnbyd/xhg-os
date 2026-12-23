@@ -82,6 +82,7 @@ static u64 cur_cr3 = 0;          /* 当前装着的页表，0 = 还没记 */
 
 void *proc_cur(void) { return curp; }
 int proc_cur_is_main(void) { return curp && curp->is_main; }
+int proc_cur_pid(void) { return curp ? (int)curp->pid : -1; }   /* v1.89.88：探针用当前 pid */
 
 /* ---- v1.89.53 [csp]：curp 界内校验哨兵 ----
  * r1307 判读交班：r4 崩轮 #PF @ proc_signal_boundary+0x26，CR2=
@@ -181,6 +182,30 @@ static void probe_putint(int v) {
  * 指令，同时把 500 万轮风暴+17GB int 日志压成单发取证。 */
 volatile u8 g_in_autopsy = 0;
 
+/* ---- v1.91.7 内核栈坟场（延迟释放）----
+ * r201027/r201815 定谳：fork 失败 L871/clone 失败 L969/task_dead 三条
+ * 裸 kfree 与验尸读侧（tasks[] 槽位/寄存器快照已载入旧指针后的解引用）
+ * 竞态，崩溃 rip=0x40111AF/0x401123E、cr2=0x3E54FA0。坟场案：三条
+ * 释放路径不再真 kfree，统一摘指针后把栈丢进坟场（定容 64，满则
+ * 退化 kfree 兜底）；验尸完整走完出口（F 拍后）一次性放坟真释放，
+ * 堵住验尸窗口内栈被旁路回收复用的竞态窗。 */
+#define KSTACK_GRAVEYARD_N 64
+static void *g_kstack_graveyard[KSTACK_GRAVEYARD_N];
+static int g_graveyard_n = 0;
+
+void kstack_retire(void *base) {
+    if (!base) return;
+    if (g_graveyard_n < KSTACK_GRAVEYARD_N) {
+        g_kstack_graveyard[g_graveyard_n++] = base;
+    } else {
+        kfree(base);   /* 坟场满：退化立即释放 */
+    }
+}
+
+void kstack_graveyard_flush(void) {
+    while (g_graveyard_n > 0) kfree(g_kstack_graveyard[--g_graveyard_n]);
+}
+
 void probe_xdump(u64 rip, u64 cr2) {
     /* v1.89.82 单字符脉冲：标签逐字符立即数直写（随指令流，无内存读
      * 可被 TCG 伪象改写），hex 半字节 probe_nib 现算直写——废 xbuf
@@ -211,6 +236,25 @@ const char fx_t_lit[] = "[fx] t=";
  * 该位变「脉冲 vs 字节读」A/B 对照（洪流机理已定谳归档）。 */
 void probe_nib(unsigned v) {    /* 非 static：vm.c [pfb] 共用（kernel.h 声明） */
     probe_putc((u64)(unsigned char)(v < 10 ? '0' + (int)v : 'A' + (int)v - 10));
+}
+
+/* v1.89.87 [xs]：user.asm 退出路径劫持现行抓拍（06:23 班收窄 .exit_path/
+ * exit_to_shell 两处无 is_main 守卫，glxtest pid=45 被劫持替 shell 跑桌面）。
+ * which=1 → .exit_path，which=2 → exit_to_shell；打 curp 身份对账：
+ * 若 pid=45 走到这两处，即劫持入口现行实锤。 */
+void probe_xs_hit(int which) {
+    struct proc *p = curp;
+    serial_puts("[xs] w=");
+    serial_putint(which);
+    if (p) {
+        serial_puts(" pid=");
+        serial_putint(p->pid);
+        serial_puts(" main=");
+        serial_putint(p->is_main);
+    } else {
+        serial_puts(" curp=0");
+    }
+    serial_puts("\n");
 }
 static void tag_fx_t(void) {            /* "[fx] t=" */
     probe_putc('['); probe_putc('f'); probe_putc('x'); probe_putc(']');
@@ -475,6 +519,7 @@ void proc_autopsy(void) {
     }
     probe_putc('F');    /* v1.89.61：验尸完成拍 */
     g_in_autopsy = 0;   /* v1.89.63：完整走完才抬闸，中途被炸=闸保持落 */
+    kstack_graveyard_flush();   /* v1.91.7：验尸出口统一放坟，真释放 */
 }
 
 /* ---- v1.70：进程工作目录（chdir/getcwd/相对路径解析）----
@@ -596,10 +641,10 @@ static u64 build_child_cr3(void) {
     u64 *PD = (u64 *)pd;
     PD[0] = 0x83UL;                                  /* 低 2MB 恒等大页（信箱/VGA/字体/UPT） */
     /* v1.71：内核挪到 0x4000000，三张 supervisor-only 细页表共享
-       v1.89.58：PT 区挪 0x41000/0x42000/0x43000（给内核装载让路） */
-    PD[32] = 0x41000UL | 0x003;
-    PD[33] = 0x42000UL | 0x003;                      /* 内核 0x4200000~0x4400000 */
-    PD[34] = 0x43000UL | 0x003;                      /* 内核 0x4400000~0x4600000 */
+       v1.89.58：PT 区挪 0x43000/0x44000/0x44000（给内核装载让路） */
+    PD[32] = 0x42000UL | 0x003;
+    PD[33] = 0x43000UL | 0x003;                      /* 内核 0x4200000~0x4400000 */
+    PD[34] = 0x44000UL | 0x003;                      /* 内核 0x4400000~0x4600000 */
     PD[1] = pt1 | 0x007;
     PD[2] = pt2 | 0x007;
     PD[31] = ((u64 *)0x3000UL)[31];                  /* 内核堆（pd[31]）共享 */
@@ -712,9 +757,9 @@ static u64 build_exec_cr3(void) {
     ((u64 *)pdpt)[3] = ((u64 *)0x2000UL)[3];       /* 网卡 MMIO 段照抄主目录 */
     u64 *PD = (u64 *)pd;
     PD[0] = 0x83UL;                                /* 低 2MB 恒等大页 */
-    PD[32] = 0x41000UL | 0x003;                    /* 内核三张表，同 build_child_cr3（v1.89.58 挪址） */
-    PD[33] = 0x42000UL | 0x003;
-    PD[34] = 0x43000UL | 0x003;
+    PD[32] = 0x42000UL | 0x003;                    /* 内核三张表，同 build_child_cr3（v1.89.58 挪址） */
+    PD[33] = 0x43000UL | 0x003;
+    PD[34] = 0x44000UL | 0x003;
     PD[1] = pt1 | 0x007;
     PD[2] = pt2 | 0x007;
     PD[31] = ((u64 *)0x3000UL)[31];                /* 内核堆共享 */
@@ -848,7 +893,8 @@ long proc_do_fork(u64 *pframe) {
 
     int slot = sched_add_task(p, (u64)f, (void (*)(void))child_trampoline, "child");
     if (slot < 0) {
-        kfree(p->kstack_base); p->kstack_base = 0; p->used = 0;
+        { void *dead = p->kstack_base; p->kstack_base = 0; p->used = 0;   /* v1.91.7：先摘指针再进坟场 */
+          kstack_retire(dead); }
         copy_in_use = 0;
         return (long)-11;
     }
@@ -906,6 +952,16 @@ long proc_do_clone(u64 flags, u64 newsp, u64 ptidp, u64 ctidp, u64 tls, u64 *fra
     proc_kn_paint(p);            /* v1.89.54 [kn]：栈底刷印（clone 路径） */
     p->fs_base = (flags & CLONE_SETTLS) ? tls : cp->fs_base;
     p->child_tidptr = (flags & CLONE_CHILD_CLEARTID) ? ctidp : 0;
+    /* v1.89.91 [ctid] 探针：tid 清零闹钟登记——对账 join 等待者
+     * （[fw] u=addr）欠哪条线程的退场，r18999a 44 悬案专用 */
+    if (p->child_tidptr) {
+        /* 紧凑版：[ctid]p<pid> t<ctid> f<建档fs_base>——崩场 [tls]c
+         * 与 f 对不上 = 档案中途被人改写。 */
+        serial_puts("[ctid]p"); serial_putint(p->pid);
+        serial_putc_s('t'); serial_puthex64(p->child_tidptr);
+        serial_putc_s('f'); serial_puthex64(p->fs_base);
+        serial_puts("\n");
+    }
     p->exit_code = 0; p->killed_sig = 0; p->pending_sig = 0;
     /* 信号 handler 表照抄（CLONE_SIGHAND 语义：全家共享，这里
      * 各存一份副本，改 handler 不互见——测试程序不中途改，可接受） */
@@ -936,7 +992,8 @@ long proc_do_clone(u64 flags, u64 newsp, u64 ptidp, u64 ctidp, u64 tls, u64 *fra
 
     int slot = sched_add_task(p, (u64)f, (void (*)(void))child_trampoline, "thread");
     if (slot < 0) {
-        kfree(p->kstack_base); p->kstack_base = 0; p->used = 0;
+        { void *dead = p->kstack_base; p->kstack_base = 0; p->used = 0;   /* v1.91.7：先摘指针再进坟场 */
+          kstack_retire(dead); }
         return (long)-11;
     }
     /* v1.89.3：vfork 语义收尾——父挂起到子 execve 成功或退场。
@@ -999,6 +1056,9 @@ void proc_thread_exit(int code) {
         proc_robust_release(p);              /* v1.75：先清算锁着没放的 futex */
         if (p->child_tidptr) {
             *(u32 *)p->child_tidptr = 0;                   /* join 的闹钟 */
+            serial_puts("[ctix]p"); serial_putint(p->pid);
+            serial_putc_s('t'); serial_puthex64(p->child_tidptr);
+            serial_puts("\n");
             /* v1.69：join 的人真阻塞在 futex 上了，得点名叫醒 */
             futex_wake_addr(p->child_tidptr, 1);
         }
@@ -1358,12 +1418,25 @@ long proc_do_exec(u64 path, u64 *frame) {
         p->cr3 = ncr3;
         p->cr3_user = kpti_build_shadow(ncr3);       /* v1.60 KPTI：新影子 */
         asm volatile("mov %0, %%cr3" :: "r"(ncr3));  /* 立即分家，装载走新表 */
+        /* v1.90.0：exec 直达用户态不过调度点，三本账必须就地同步——
+         * 段风暴根因（00:23 班定谳）：① kpti_ucr3 还揣着父的影子，
+         * sysret 回用户桩把子切回父空间，子把父空间已自举过的 ld.so
+         * 再自举一遍 = .dynamic 地址双加基址 = 野写段风暴；② kpti_kcr3
+         * 滞留主空间，风暴后内核验尸看错表；③ cur_cr3 滞留旧值，下次
+         * 调度切回 cr3==cur_cr3 旧值的任务会漏 mov。 */
+        kpti_kcr3 = ncr3;                            /* 进内核锚点同步 */
+        kpti_ucr3 = p->cr3_user;                     /* 回用户锚点=子自己的影子 */
+        cur_cr3 = ncr3;                              /* 调度器账本同步，防漏 mov */
         serial_puts("[vfp] c cr3="); serial_puthex64(ncr3); serial_puts("\n");
+        kpti_walk_dump(p->cr3_user, 0x4021000UL, "vfp"); /* v1.91.5 诊断：子影子就位即查 */
     }
     /* v1.89.5：exec 现场追踪（串口镜像）——e26f 判读定案 spawn 子
      * exit 127 = execve 失败，但失败在哪一步没痕迹。路径在此处
      * （清区前）仍可读，先落串口再查表。 */
     serial_puts("[exec] path=\""); serial_puts(pathbuf); serial_puts("\"\n");
+    /* v1.89.87 [curA]：exec 入口 curp 对账拍——pid≠cur 即跨核踩踏/身份漂移 */
+    serial_puts("[curA] pid="); serial_putint(p->pid);
+    serial_puts(" cur="); serial_putint(curp ? curp->pid : 0); serial_puts("\n");
     /* 路径表：MiniOS 没有目录树，先认这几张熟面孔
        （v1.29：/bin/envdump = 环境变量演示，execve 子进程用） */
     static const char *names[] = { "/bin/hello", "/bin/hello2", "/bin/envdump", 0 };
@@ -1456,12 +1529,30 @@ long proc_do_exec(u64 path, u64 *frame) {
      * 的父进程此刻才被放行，真 Linux 语义）。失败路径不清标记，
      * 子会 _exit 走僵尸收尸路径经 wake_parent_of 放行父。 */
     if (p->vfork_waiter >= 0) {
-        sched_wake_slot(p->vfork_waiter);
+        /* v1.89.85：先清账再叫醒（丢唤醒竞态修复，04:23 班 [urip]
+         * 定谳）——旧序先 wake 后清，双核下父在另一核被叫醒后立刻
+         * 复查 vfork_waiter 仍 ≥0（本核还没清），条件不满足再次
+         * sched_block 入睡，此后无人再叫：firefox 主进程永久卡死
+         * 在 proc_do_clone vfork 循环（r18988 采样 108 次定格 hlt
+         * 下一条）。先清 -1 再 wake，父醒来必见账清，竞态窗口关死。 */
+        int vw = p->vfork_waiter;
         p->vfork_waiter = -1;
+        sched_wake_slot(vw);
         /* v1.89.49：登记已前移到领块处（build_exec_cr3 调用点挂
          * is_exec_split、分配器内 alive++），成功路径不再重复登记。 */
     }
     serial_puts("[ex] r=0\n");
+    p->exec_fresh = 1;   /* v1.89.86：待首调度拍（sched.c [fst]） */
+    /* v1.89.87 [fstX]：exec 成功返回前补拍——[fst] 挂调度切换点，
+     * exec 后任务原地继续执行不经切换，故 [fst] 永不触发（06:23 班
+     * 盲区定谳）。此处打 pid 与 curp 对账 + 首拍 rip（entry）。 */
+    {
+        /* frame[13]：syscall 桩 rcx = sysret 落点 = 新程序入口 rip */
+        serial_puts("[fstX] pid="); serial_putint(p->pid);
+        serial_puts(" cur="); serial_putint(curp ? curp->pid : 0);
+        serial_puts(" entry="); serial_puthex64(frame[13]);
+        serial_puts("\n");
+    }
     return 0;                                        /* 桩走正常返回路径 → 新程序 */
 }
 
@@ -1518,6 +1609,19 @@ void proc_sig_exit(void) {
         /* v1.89.2：信号了断（非主进程）留串口痕 */
         serial_puts("[ex] s="); serial_putint(p->pid);
         serial_puts(" sig="); serial_putint(sig); serial_puts("\n");
+        /* v1.89.90：退场清算对齐 proc_thread_exit——信号死的线程
+         * 也要清算 robust 锁、清 child_tidptr 并叫醒 join 的人。
+         * 缺口机制（r18998a 判读）：glxtest 走 pf_recover 守卫
+         * proc_sig_exit 退场后，join 它的线程（44）永远等不到
+         * tid 清零——futex 永无 wake。 */
+        proc_robust_release(p);      /* 清算锁着没放的 futex */
+        if (p->child_tidptr) {
+            *(u32 *)p->child_tidptr = 0;               /* join 的闹钟 */
+            serial_puts("[ctix]p"); serial_putint(p->pid);
+            serial_putc_s('t'); serial_puthex64(p->child_tidptr);
+            serial_puts("\n");
+            futex_wake_addr(p->child_tidptr, 1);       /* 叫醒 join 的人 */
+        }
         proc_exec_split_dead(p);     /* v1.89.7：exec-split 子退场还 arena 名额 */
         p->state = P_ZOMBIE; p->exit_code = sig; p->killed_sig = sig;
         sched_mark_dead();
@@ -1535,8 +1639,9 @@ void proc_sig_exit(void) {
 void proc_task_dead(void *pv) {
     struct proc *p = (struct proc *)pv;
     if (p && p->kstack_base) {
-        kfree(p->kstack_base);
+        void *dead = p->kstack_base;   /* v1.91.7：先摘指针再进坟场 */
         p->kstack_base = 0;
+        kstack_retire(dead);
     }
     if (p && p->is_thread) { p->used = 0; p->state = P_FREE; }
 }

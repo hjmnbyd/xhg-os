@@ -84,6 +84,10 @@ void idt_init(void) {
        验尸被 jbe 跳过、坏栈族连桩都进不去；df_stub 无条件验尸 */
     extern char df_stub;
     idt_set_gate_ist(8, &df_stub, 1);
+    /* v1.89.99：向量 1 #DB 换专桩（DPL3）——[wpd] 单步重布防，
+     * 写退役后重新上 RO；非布防期 #DB 走 default_handler 兜底 */
+    extern char db_stub;
+    idt_set_gate_user(1, &db_stub);
     set_gate(32, &timer_stub);       /* 0x20 = IRQ0 计时器 */
     set_gate(33, &kb_stub);          /* 0x20 + 1 = IRQ1 键盘 */
     set_gate(44, &mouse_stub);       /* 0x2C = IRQ12 鼠标（v1.7） */
