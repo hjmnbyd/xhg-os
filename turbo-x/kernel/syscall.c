@@ -175,6 +175,11 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
             return (u64)uproc_fd_limit();
         return (u64)uproc_set_fd_limit((u32)a1);
 
+    case XHG_SYS_SEEK:
+        /* V1.24: a1=fd, a2=offset, a3=whence (0 SET / 1 CUR / 2 END).
+         * Returns the new absolute offset or a negative XHG code. */
+        return (u64)vfs_seek((i32)a1, (i64)a2, (u32)a3);
+
     case XHG_SYS_OPEN: {
         /* V1.2: validate the user path pointer byte-by-byte and copy it into
          * a kernel buffer before touching the MFS. */

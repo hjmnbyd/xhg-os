@@ -80,6 +80,9 @@ elif [ "${XHG_AUTO_FD_LIMIT:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_FD_GLOBAL:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_FD_GLOBAL"
     IMG_NAME="floppy_fdglobal.img"
+elif [ "${XHG_AUTO_FD_SEEK:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_FD_SEEK"
+    IMG_NAME="floppy_fdseek.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 
@@ -98,6 +101,8 @@ elif [ "${XHG_AUTO_FD_LIMIT:-0}" = "1" ]; then
     PROGS="u_bh"
 elif [ "${XHG_AUTO_FD_GLOBAL:-0}" = "1" ]; then
     PROGS="u_bi u_bj"
+elif [ "${XHG_AUTO_FD_SEEK:-0}" = "1" ]; then
+    PROGS="u_bk"
 elif [ "${XHG_AUTO_SEM4:-0}" = "1" ]; then
     PROGS="u_ah u_ai u_aj u_ak u_al u_am"
 elif [ "${XHG_AUTO_SEM3:-0}" = "1" ]; then

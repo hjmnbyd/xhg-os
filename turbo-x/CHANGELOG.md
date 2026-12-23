@@ -1,5 +1,30 @@
 # XHG Turbo X 更新记录
 
+## V1.24 — 2026-12-23
+
+### 每 fd 独立文件偏移（seek / 读写位置）
+
+V1.23 遗留：`struct vfs_fd` 只有 `used/disk/idx`，没有文件偏移，`vfs_read`/`vfs_write` 每次都从文件头 offset 0 读写，同一文件多次 open 共享同一位置，无法独立定位。本版给每个打开的 fd 加独立的读写位置，并新增原生 `seek` 系统调用。
+
+- **`kernel/xhg.h`**：版本升到 V1.24；新增 `XHG_SYS_SEEK=20`（`XHG_SYS_NR_MAX` 同步）、`XHG_SEEK_SET/CUR/END=0/1/2`；`struct vfs_fd` 增加 `u32 pos`；声明 `vfs_seek`、`dmfs_read_at/dmfs_write_at/dmfs_entry_size`、`shell_fd_seek_test/verify`。
+- **`kernel/vfs.c`**：`vfs_alloc_fd` 分配时 `pos=0`；`vfs_read`/`vfs_write` 用 `f->pos` 调 `_at` 并按返回字节推进 `pos`；新增 `vfs_seek(fd, off, whence)`（SET/CUR/END，END 用 `dmfs_entry_size`/`mfs_size` 取文件大小，`np<0` 返回 `EINVAL`）；`vfs_close` 复位 `pos`。
+- **`kernel/dmfs.c`**：把 `dmfs_write` 主体抽成持锁的 `dmfs_rewrite_locked`；新增 `dmfs_read_at`（按字节偏移读，处理跨扇区首/尾）、`dmfs_write_at`（读-改-写：先把旧文件读进 `rw[4096]`，patch `[off,off+len)` 再整文件重写，返回本次写入字节数 `len` 而非重写后的文件大小）、`dmfs_entry_size`。
+- **`kernel/mfs.c`**：新增 `mfs_read_at`/`mfs_write_at`/`mfs_size`，`mfs_read`/`mfs_write` 改为调用 `_at` 的包装。
+- **`kernel/syscall.c`**：新增 `XHG_SYS_SEEK` 分支，`a1=fd`、`a2=offset`、`a3=whence`，返回新偏移或负错误码。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_SEEK` 测试分支 `shell_fd_seek_test()`（挂载磁盘 MFS、启动 u_bk）与 `shell_fd_seek_verify()`（`dmfs_verify`/`vfs_verify`/`vfs_all_free` 后读回 off.txt 16 字节比对 `0123XXXX89ABCDEF`，打印 `[fsk] SEEK_OK`）。
+- **`kernel/user.c` / `kernel/main.c` / `build.sh`**：`XHG_AUTO_FD_SEEK` 加入 AUTO 桩列表与分发，新增 `floppy_fdseek.img` 构建分支，`PROGS=u_bk`。
+- **`user/u_bk.S`**：建 off.txt 写 16 字节；fd1 读 4 字节再读 4 字节（位置推进），SEEK 回 0 重读；开 fd2 独立读 `0123`，fd1 仍停在 offset 4 读 `4567`（两次 open 位置互不影响）；关闭后 RDWR 重开、SEEK 到 4 写 `XXXX`，重开读回 16 字节比对 `0123XXXX89ABCDEF`，成功打印 `BK: seek ok` 退出 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（FD_SEEK 镜像 kernel.bin 22248 字节、`__bss_end` 67866624；默认镜像 kernel.bin 39840 字节、`__bss_end` 67883008，均 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_SEEK`：u_bk 打印 `BK: seek ok`、exit=0，`[fsk] SEEK_OK`；`dmfs_verify`/`vfs_verify`/`vfs_all_free` 全过，off.txt 读回 `0123XXXX89ABCDEF`。
+- 既有模式回归全部通过：TEST、FAULT（exit=270）、WAIT、WAIT2、SEM、SEM2、SEM3、SEM4（DESTROY_WIN）、FD_LOCK、FD_PERPROC、FD_QUOTA、FD_LIMIT、FD_GLOBAL（GLOBAL_OK）、DISK（DISK_READ_OK）、DISK_MULTI（DISK_MULTI_OK）、DISK_UNLINK（DISK_UNLINK_OK）、DISK_USER（persist OK）、DISK_CONCURRENT（CONCURRENT_OK）、DISK_DEFRAG（DISK_DEFRAG_OK）。
+
+### 尚未完成
+
+- 同一文件多次 open 的记账区分（本版只做了每 fd 独立偏移，未区分「同一文件」与「不同文件」的配额）、`kfds` 回退表与用户进程表的统一配额；多进程并发写盘、碎片整理、信号量竞态、真实硬件多 CPU 回归。
+
 ## V1.23 — 2026-12-23
 
 ### 跨进程系统级 fd 总量配额（VFS_GLOBAL_FD_MAX=20）

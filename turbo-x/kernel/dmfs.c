@@ -245,25 +245,20 @@ i32 dmfs_create(const char *name)
     return XHG_ERANGE;
 }
 
-i32 dmfs_write(i32 idx, const void *buf, u64 len)
+/* Assumes dmfs_lock() is held. Rewrite the whole file from buf (len bytes):
+ * allocate the new run first so a failed allocation keeps the old data intact,
+ * only then free the old run. */
+static i32 dmfs_rewrite_locked(i32 idx, const void *buf, u64 len)
 {
-    if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used || !buf)
-        return XHG_EINVAL;
     if (len > 4096)
         return XHG_ERANGE;
-
-    dmfs_lock();
     u32 sectors = (u32)((len + 511) / 512);
     if (sectors == 0)
         sectors = 1;
 
-    /* Rewrite: allocate the new run first so a failed allocation keeps the
-     * old data intact; only then free the old run. */
     i32 new_start = dmfs_alloc_run(sectors);
-    if (new_start < 0) {
-        dmfs_unlock();
+    if (new_start < 0)
         return XHG_ENOMEM;
-    }
     if (dir[idx].start != 0) {
         u32 old_sectors = (dir[idx].size + 511) / 512;
         dmfs_free_run(dir[idx].start, old_sectors);
@@ -278,38 +273,94 @@ i32 dmfs_write(i32 idx, const void *buf, u64 len)
         xhg_memcpy(sector_buf, (const u8 *)buf + off, chunk);
         if (chunk < 512)
             for (u64 k = chunk; k < 512; k++) sector_buf[k] = 0;
-        if (ata_write_sectors(dir[idx].start + (u32)(off / 512), 1, sector_buf) != XHG_OK) {
-            dmfs_unlock();
+        if (ata_write_sectors(dir[idx].start + (u32)(off / 512), 1, sector_buf) != XHG_OK)
             return XHG_EIO;
-        }
         off += chunk;
     }
     dir[idx].size = (u32)len;
     dmfs_flush_dir();
     dmfs_flush_bitmap();
     dmfs_flush_sb();
-    dmfs_unlock();
     return (i32)len;
 }
 
+i32 dmfs_write(i32 idx, const void *buf, u64 len)
+{
+    if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used || !buf)
+        return XHG_EINVAL;
+    if (len > 4096)
+        return XHG_ERANGE;
+    dmfs_lock();
+    i32 r = dmfs_rewrite_locked(idx, buf, len);
+    dmfs_unlock();
+    return r;
+}
+
 i32 dmfs_read(i32 idx, void *buf, u64 len)
+{
+    return dmfs_read_at(idx, buf, len, 0);
+}
+
+/* V1.24: read len bytes starting at byte offset off, handling partial
+ * first/last sectors. Returns bytes read (0 at EOF). */
+i32 dmfs_read_at(i32 idx, void *buf, u64 len, u64 off)
 {
     if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used || !buf)
         return XHG_EINVAL;
     if (dir[idx].start == 0)
         return 0;
-    if (len > dir[idx].size)
-        len = dir[idx].size;
+    if (off >= dir[idx].size)
+        return 0;
+    u64 avail = dir[idx].size - off;
+    if (len > avail)
+        len = avail;
 
-    u64 off = 0;
-    while (off < len) {
-        u64 chunk = len - off;
-        if (chunk > 512) chunk = 512;
-        if (ata_read_sectors(dir[idx].start + (u32)(off / 512), 1, sector_buf) != XHG_OK)
+    u64 done = 0;
+    while (done < len) {
+        u64 cur = off + done;
+        u32 sec = dir[idx].start + (u32)(cur / 512);
+        u32 in = (u32)(cur % 512);
+        u64 chunk = len - done;
+        if (chunk > 512 - in)
+            chunk = 512 - in;
+        if (ata_read_sectors(sec, 1, sector_buf) != XHG_OK)
             return XHG_EIO;
-        xhg_memcpy((u8 *)buf + off, sector_buf, chunk);
-        off += chunk;
+        xhg_memcpy((u8 *)buf + done, sector_buf + in, chunk);
+        done += chunk;
     }
+    return (i32)len;
+}
+
+/* V1.24: write len bytes at byte offset off. Read-modify-write: pull the
+ * existing file into a RAM buffer, patch [off, off+len), then rewrite the
+ * whole file so neighbors are preserved. */
+i32 dmfs_write_at(i32 idx, const void *buf, u64 len, u64 off)
+{
+    if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used || !buf)
+        return XHG_EINVAL;
+    if (len > 4096 || off > 4096 || off + len > 4096)
+        return XHG_ERANGE;
+
+    static u8 rw[4096];
+    dmfs_lock();
+    u32 old = dir[idx].size;
+    if (old > 0) {
+        i32 r = dmfs_read_at(idx, rw, old, 0);
+        if (r < 0) {
+            dmfs_unlock();
+            return r;
+        }
+    }
+    for (u64 k = 0; k < len; k++)
+        rw[off + k] = ((const u8 *)buf)[k];
+    u64 newsize = off + len;
+    if (newsize < old)
+        newsize = old;
+    i32 r = dmfs_rewrite_locked(idx, rw, newsize);
+    dmfs_unlock();
+    if (r < 0)
+        return r;
+    /* Return the bytes written at this offset, not the whole rewritten size. */
     return (i32)len;
 }
 
@@ -345,6 +396,13 @@ u32 dmfs_entry_start(i32 idx)
     if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used)
         return 0;
     return dir[idx].start;
+}
+
+u32 dmfs_entry_size(i32 idx)
+{
+    if (idx < 0 || idx >= DMFS_MAX_FILES || !dir[idx].used)
+        return 0;
+    return dir[idx].size;
 }
 
 void dmfs_list(void)

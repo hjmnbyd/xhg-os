@@ -95,6 +95,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_FD_GLOBAL)
     /* V1.23: system-wide fd budget (global cap) regression. */
     shell_fd_global_test();
+#elif defined(XHG_AUTO_FD_SEEK)
+    /* V1.24: per-fd independent file offset (seek/read/write position) regression. */
+    shell_fd_seek_test();
 #else
     shell_run_line("help");
 #endif

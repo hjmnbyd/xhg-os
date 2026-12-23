@@ -1796,6 +1796,99 @@ void shell_fd_global_verify(void)
 }
 #endif
 
+/* V1.24: per-fd independent file offset regression. u_bk creates off.txt,
+ * writes 16 bytes, then reads in chunks (position advances), seeks back to 0,
+ * opens a second fd and reads from its own position while the first fd keeps
+ * its place, seeks to 4 and overwrites with "XXXX", and finally reads the
+ * whole file back. After exit, shell_fd_seek_verify() checks the disk bitmap,
+ * every fd table and the final file content. Only compiled into
+ * XHG_AUTO_FD_SEEK. */
+#ifdef XHG_AUTO_FD_SEEK
+extern const u8 _binary_u_bk_elf_start[];
+extern const u8 _binary_u_bk_elf_end[];
+
+void shell_fd_seek_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[fsk] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fsk] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[fsk] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    u64 sz = (u64)_binary_u_bk_elf_end - (u64)_binary_u_bk_elf_start;
+    i32 pid = uproc_create("u_bk", _binary_u_bk_elf_start, sz);
+    if (pid < 0) {
+        console_puts("[fsk] create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    console_puts("[fsk] launched u_bk\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[fsk] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+void shell_fd_seek_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[fsk] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_verify() != XHG_OK) {
+        console_puts("[fsk] FD_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[fsk] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    i32 idx = dmfs_lookup("off.txt");
+    if (idx < 0) {
+        console_puts("[fsk] missing off.txt\n");
+        for (;;) asm volatile("hlt");
+    }
+    static char crbuf[64];
+    for (u32 i = 0; i < sizeof(crbuf); i++) crbuf[i] = 0;
+    i32 r = dmfs_read(idx, crbuf, 16);
+    if (r != 16) {
+        console_puts("[fsk] read len fail: ");
+        print_dec((u64)r);
+        console_puts("\n");
+        for (;;) asm volatile("hlt");
+    }
+    static const char expect[16] = {
+        '0','1','2','3','X','X','X','X','8','9','A','B','C','D','E','F'
+    };
+    for (int k = 0; k < 16; k++) {
+        if (crbuf[k] != expect[k]) {
+            console_puts("[fsk] content mismatch at ");
+            print_dec((u64)k);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[fsk] SEEK_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

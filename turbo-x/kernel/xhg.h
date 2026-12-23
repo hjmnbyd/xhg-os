@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 23
-#define XHG_VERSION_STRING "XHG Turbo X V1.23"
+#define XHG_VERSION_MINOR 24
+#define XHG_VERSION_STRING "XHG Turbo X V1.24"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -52,7 +52,13 @@ typedef enum {
 #define XHG_SYS_SEM_COUNT 17
 #define XHG_SYS_SEM_DESTROY 18
 #define XHG_SYS_FD_LIMIT 19
-#define XHG_SYS_NR_MAX  XHG_SYS_FD_LIMIT
+#define XHG_SYS_SEEK    20
+#define XHG_SYS_NR_MAX  XHG_SYS_SEEK
+
+/* SEEK whence values (native XHG64, not Linux). */
+#define XHG_SEEK_SET 0
+#define XHG_SEEK_CUR 1
+#define XHG_SEEK_END 2
 
 /* open() flags (native XHG64, not Linux). */
 #define XHG_O_RDONLY  0x00
@@ -191,11 +197,13 @@ struct vfs_fd {
     int used;
     int disk;   /* 1 = disk MFS (dmfs), 0 = in-memory MFS */
     i32 idx;    /* index into the backing MFS */
+    u32 pos;    /* V1.24: per-open file offset; independent for each open */
 };
 
 i32  vfs_open(const char *path, u32 flags);
 i32  vfs_read(i32 fd, void *buf, u64 len);
 i32  vfs_write(i32 fd, const void *buf, u64 len);
+i32  vfs_seek(i32 fd, i64 off, u32 whence);
 i32  vfs_close(i32 fd);
 i32  vfs_unlink(const char *path);
 void vfs_list(void);
@@ -217,10 +225,15 @@ i32  dmfs_format(void);
 i32  dmfs_create(const char *name);
 i32  dmfs_write(i32 idx, const void *buf, u64 len);
 i32  dmfs_read(i32 idx, void *buf, u64 len);
+/* V1.24: byte-offset read/write for per-fd position; write_at does a
+ * read-modify-write of the whole file so partial writes preserve neighbors. */
+i32  dmfs_read_at(i32 idx, void *buf, u64 len, u64 off);
+i32  dmfs_write_at(i32 idx, const void *buf, u64 len, u64 off);
 i32  dmfs_lookup(const char *name);
 i32  dmfs_unlink(i32 idx);
 i32  dmfs_is_mounted(void);
 u32  dmfs_entry_start(i32 idx);
+u32  dmfs_entry_size(i32 idx);
 i32  dmfs_verify(void);
 /* V1.16: compact used files to a contiguous prefix, rebuild bitmap. */
 i32  dmfs_defrag(void);
@@ -256,6 +269,9 @@ void shell_fd_limit_verify(void);
 /* V1.23: system-wide fd budget (global cap) harnesses. */
 void shell_fd_global_test(void);
 void shell_fd_global_verify(void);
+/* V1.24: per-fd independent file offset (seek/read/write position) harnesses. */
+void shell_fd_seek_test(void);
+void shell_fd_seek_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);

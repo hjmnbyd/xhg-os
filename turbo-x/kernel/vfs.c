@@ -10,6 +10,9 @@ i32 mfs_create(const char *path);
 i32 mfs_lookup(const char *path);
 i32 mfs_read(i32 fd, void *buf, u64 len);
 i32 mfs_write(i32 fd, const void *buf, u64 len);
+i32 mfs_read_at(i32 fd, void *buf, u64 len, u64 off);
+i32 mfs_write_at(i32 fd, const void *buf, u64 len, u64 off);
+u32 mfs_size(i32 fd);
 void mfs_list(void);
 
 /* V1.20: fd tables are per-process (see uproc.c). Kernel context (no running
@@ -55,6 +58,7 @@ static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
             tab[i].used = 1;
             tab[i].disk = disk;
             tab[i].idx = idx;
+            tab[i].pos = 0;
             return i + 1;
         }
     }
@@ -106,9 +110,15 @@ i32 vfs_read(i32 fd, void *buf, u64 len)
         return XHG_EINVAL;
     int disk = f->disk;
     i32 idx = f->idx;
+    u64 off = f->pos;
+    i32 r;
     if (disk)
-        return dmfs_read(idx, buf, len);
-    return mfs_read(idx, buf, len);
+        r = dmfs_read_at(idx, buf, len, off);
+    else
+        r = mfs_read_at(idx, buf, len, off);
+    if (r > 0)
+        f->pos += (u32)r;
+    return r;
 }
 
 i32 vfs_write(i32 fd, const void *buf, u64 len)
@@ -120,9 +130,43 @@ i32 vfs_write(i32 fd, const void *buf, u64 len)
         return XHG_EINVAL;
     int disk = f->disk;
     i32 idx = f->idx;
+    u64 off = f->pos;
+    i32 r;
     if (disk)
-        return dmfs_write(idx, buf, len);
-    return mfs_write(idx, buf, len);
+        r = dmfs_write_at(idx, buf, len, off);
+    else
+        r = mfs_write_at(idx, buf, len, off);
+    if (r > 0)
+        f->pos += (u32)r;
+    return r;
+}
+
+/* V1.24: seek the per-open file position. whence: 0=SET, 1=CUR, 2=END.
+ * Returns the new absolute offset, or a negative XHG code. */
+i32 vfs_seek(i32 fd, i64 off, u32 whence)
+{
+    if (fd <= 0 || fd > VFS_MAX_FD)
+        return XHG_EINVAL;
+    struct vfs_fd *f = &current_table()[fd - 1];
+    if (!f->used)
+        return XHG_EINVAL;
+    i64 base = 0;
+    if (whence == XHG_SEEK_END) {
+        base = f->disk ? (i64)dmfs_entry_size(f->idx) : (i64)mfs_size(f->idx);
+    }
+    i64 np;
+    if (whence == XHG_SEEK_SET)
+        np = off;
+    else if (whence == XHG_SEEK_CUR)
+        np = (i64)f->pos + off;
+    else if (whence == XHG_SEEK_END)
+        np = base + off;
+    else
+        return XHG_EINVAL;
+    if (np < 0)
+        return XHG_EINVAL;
+    f->pos = (u32)np;
+    return (i32)np;
 }
 
 i32 vfs_close(i32 fd)
@@ -135,6 +179,7 @@ i32 vfs_close(i32 fd)
     f->used = 0;
     f->disk = 0;
     f->idx = 0;
+    f->pos = 0;
     return XHG_OK;
 }
 
