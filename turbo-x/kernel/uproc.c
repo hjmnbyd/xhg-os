@@ -219,7 +219,9 @@ u64 uproc_exit(i32 code)
     up[up_current].exit_code = code;
     up[up_current].state = UPROC_EXITED;
     /* V1.20: close all fds owned by the exiting process; backing files stay on
-     * disk, only the per-process table is cleared. */
+     * disk, only the per-process table is cleared. V1.25: release the file-level
+     * refs held by this table before clearing, so the ref table stays balanced. */
+    vfs_ref_release_table(up[up_current].fds);
     for (u32 f = 0; f < VFS_MAX_FD; f++) {
         up[up_current].fds[f].used = 0;
         up[up_current].fds[f].disk = 0;

@@ -180,6 +180,11 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
          * Returns the new absolute offset or a negative XHG code. */
         return (u64)vfs_seek((i32)a1, (i64)a2, (u32)a3);
 
+    case XHG_SYS_FDREF:
+        /* V1.25: a1=fd; return the file-level open refcount of the backing
+         * file (counts all opens across processes), or a negative XHG code. */
+        return (u64)vfs_fd_refcount((i32)a1);
+
     case XHG_SYS_OPEN: {
         /* V1.2: validate the user path pointer byte-by-byte and copy it into
          * a kernel buffer before touching the MFS. */

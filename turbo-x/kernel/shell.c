@@ -1889,6 +1889,104 @@ void shell_fd_seek_verify(void)
 }
 #endif
 
+/* V1.25: same-file multi-open refcount regression. u_bl creates r.txt, opens
+ * it twice (fd1/fd2), queries the file-level refcount (expect 2), reads from
+ * each independent position, closes fd1 and re-checks refcount (expect 1),
+ * then opens a distinct s.txt and checks its refcount (expect 1). After exit,
+ * shell_fd_ref_verify() checks disk bitmap, fd tables, ref table and content.
+ * Only compiled into XHG_AUTO_FD_REF. */
+#ifdef XHG_AUTO_FD_REF
+extern const u8 _binary_u_bl_elf_start[];
+extern const u8 _binary_u_bl_elf_end[];
+
+void shell_fd_ref_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[frf] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[frf] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[frf] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    uproc_init();
+
+    u64 sz = (u64)_binary_u_bl_elf_end - (u64)_binary_u_bl_elf_start;
+    i32 pid = uproc_create("u_bl", _binary_u_bl_elf_start, sz);
+    if (pid < 0) {
+        console_puts("[frf] create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    console_puts("[frf] launched u_bl\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[frf] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+void shell_fd_ref_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[frf] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_verify() != XHG_OK) {
+        console_puts("[frf] FD_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_ref_verify() != XHG_OK) {
+        console_puts("[frf] REF_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[frf] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_ref_all_free() != XHG_OK) {
+        console_puts("[frf] REF_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    i32 idx = dmfs_lookup("r.txt");
+    if (idx < 0) {
+        console_puts("[frf] missing r.txt\n");
+        for (;;) asm volatile("hlt");
+    }
+    static char crbuf[32];
+    for (u32 i = 0; i < sizeof(crbuf); i++) crbuf[i] = 0;
+    i32 r = dmfs_read(idx, crbuf, 10);
+    if (r != 10) {
+        console_puts("[frf] read len fail: ");
+        print_dec((u64)r);
+        console_puts("\n");
+        for (;;) asm volatile("hlt");
+    }
+    static const char expect[10] = { 'R','E','F','T','E','S','T','!','!','!' };
+    for (int k = 0; k < 10; k++) {
+        if (crbuf[k] != expect[k]) {
+            console_puts("[frf] content mismatch at ");
+            print_dec((u64)k);
+            console_puts("\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[frf] REF_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

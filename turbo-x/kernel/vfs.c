@@ -19,10 +19,123 @@ void mfs_list(void);
  * user process) falls back to this static table so vfs_open stays callable. */
 static struct vfs_fd kfds[VFS_MAX_FD];
 
+/* V1.25: file-level open reference table. One entry per distinct backing file
+ * (disk+idx); refs counts how many live fds open it. Multiple opens of the
+ * same file share one entry, so closing one fd does not drop the file while
+ * another open remains. */
+static struct vfs_ref vfs_refs[VFS_REF_MAX];
+
 static struct vfs_fd *current_table(void)
 {
     struct vfs_fd *t = uproc_fd_table();
     return t ? t : kfds;
+}
+
+/* V1.25: increment the refcount of a backing file; allocate a new entry if
+ * this is the first open. Returns XHG_OK or XHG_ENOMEM when the ref table is
+ * full. */
+i32 vfs_ref_inc(int disk, i32 idx)
+{
+    for (int i = 0; i < VFS_REF_MAX; i++) {
+        if (vfs_refs[i].used && vfs_refs[i].disk == disk && vfs_refs[i].idx == idx) {
+            vfs_refs[i].refs++;
+            return XHG_OK;
+        }
+    }
+    for (int i = 0; i < VFS_REF_MAX; i++) {
+        if (!vfs_refs[i].used) {
+            vfs_refs[i].used = 1;
+            vfs_refs[i].disk = disk;
+            vfs_refs[i].idx = idx;
+            vfs_refs[i].refs = 1;
+            return XHG_OK;
+        }
+    }
+    return XHG_ENOMEM;
+}
+
+/* V1.25: decrement the refcount; free the entry at zero. Returns XHG_EINVAL
+ * if no matching entry exists. */
+i32 vfs_ref_dec(int disk, i32 idx)
+{
+    for (int i = 0; i < VFS_REF_MAX; i++) {
+        if (vfs_refs[i].used && vfs_refs[i].disk == disk && vfs_refs[i].idx == idx) {
+            if (vfs_refs[i].refs > 0)
+                vfs_refs[i].refs--;
+            if (vfs_refs[i].refs == 0) {
+                vfs_refs[i].used = 0;
+                vfs_refs[i].disk = 0;
+                vfs_refs[i].idx = 0;
+            }
+            return XHG_OK;
+        }
+    }
+    return XHG_EINVAL;
+}
+
+/* V1.25: current refcount of a backing file (0 if not open). */
+u32 vfs_ref_count(int disk, i32 idx)
+{
+    for (int i = 0; i < VFS_REF_MAX; i++) {
+        if (vfs_refs[i].used && vfs_refs[i].disk == disk && vfs_refs[i].idx == idx)
+            return vfs_refs[i].refs;
+    }
+    return 0;
+}
+
+/* V1.25: release every ref held by a process table. Used on process exit where
+ * the table is cleared directly without per-fd vfs_close. */
+void vfs_ref_release_table(struct vfs_fd *tab)
+{
+    if (!tab)
+        return;
+    for (int i = 0; i < VFS_MAX_FD; i++) {
+        if (tab[i].used)
+            vfs_ref_dec(tab[i].disk, tab[i].idx);
+    }
+}
+
+/* V1.25: refcount of the backing file behind a live fd; negative XHG code if
+ * the fd is invalid or closed. */
+i32 vfs_fd_refcount(i32 fd)
+{
+    if (fd <= 0 || fd > VFS_MAX_FD)
+        return XHG_EINVAL;
+    struct vfs_fd *f = &current_table()[fd - 1];
+    if (!f->used)
+        return XHG_EINVAL;
+    return (i32)vfs_ref_count(f->disk, f->idx);
+}
+
+/* V1.25: ref table consistency: no duplicate backing, refs never zero. */
+i32 vfs_ref_verify(void)
+{
+    for (int i = 0; i < VFS_REF_MAX; i++) {
+        if (!vfs_refs[i].used)
+            continue;
+        if (vfs_refs[i].disk != 0 && vfs_refs[i].disk != 1)
+            return XHG_EIO;
+        if (vfs_refs[i].idx < 0)
+            return XHG_EIO;
+        if (vfs_refs[i].refs == 0)
+            return XHG_EIO;
+        for (int j = i + 1; j < VFS_REF_MAX; j++) {
+            if (vfs_refs[j].used && vfs_refs[j].disk == vfs_refs[i].disk &&
+                vfs_refs[j].idx == vfs_refs[i].idx)
+                return XHG_EIO;
+        }
+    }
+    return XHG_OK;
+}
+
+/* V1.25: every ref entry is released (no leaked open file after exit). */
+i32 vfs_ref_all_free(void)
+{
+    for (int i = 0; i < VFS_REF_MAX; i++) {
+        if (vfs_refs[i].used)
+            return XHG_EIO;
+    }
+    return XHG_OK;
 }
 
 /* V1.23: total live fds across all per-process tables plus the kernel
@@ -55,6 +168,10 @@ static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
         return XHG_EMFILE;
     for (int i = 0; i < VFS_MAX_FD; i++) {
         if (!tab[i].used) {
+            /* V1.25: count this open against the file-level ref table; if the
+             * ref table is full, roll back and report EMFILE. */
+            if (vfs_ref_inc(disk, idx) != XHG_OK)
+                return XHG_EMFILE;
             tab[i].used = 1;
             tab[i].disk = disk;
             tab[i].idx = idx;
@@ -176,6 +293,8 @@ i32 vfs_close(i32 fd)
     struct vfs_fd *f = &current_table()[fd - 1];
     if (!f->used)
         return XHG_EINVAL;
+    /* V1.25: release the file-level ref before clearing the slot. */
+    vfs_ref_dec(f->disk, f->idx);
     f->used = 0;
     f->disk = 0;
     f->idx = 0;

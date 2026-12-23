@@ -1,5 +1,29 @@
 # XHG Turbo X 更新记录
 
+## V1.25 — 2026-12-23
+
+### 同一文件多次 open 的文件级引用计数（FDREF）
+
+V1.24 只给每个 fd 独立偏移，没有区分「同一文件被打开多次」与「多个不同文件」。本版新增文件级引用表：同一 backing 文件（disk+idx）被多次 open 时共享一个 ref 条目，每次 open 递增、每次 close 递减，关掉一个 fd 不会让仍被其他 fd 打开的文件提前归零，为后续「按不同文件而非 fd 槽位做配额」打基础。
+
+- **`kernel/xhg.h`**：版本升到 V1.25；新增 `XHG_SYS_FDREF=21`（`XHG_SYS_NR_MAX` 同步）；新增 `VFS_REF_MAX=32` 与 `struct vfs_ref`；声明 `vfs_ref_inc/dec/count`、`vfs_ref_release_table`、`vfs_fd_refcount`、`vfs_ref_verify`、`vfs_ref_all_free` 与 `shell_fd_ref_test/verify`。
+- **`kernel/vfs.c`**：新增静态 `vfs_refs[VFS_REF_MAX]` 引用表；`vfs_ref_inc` 按 (disk,idx) 查找复用或分配新条目，`vfs_ref_dec` 归零释放；`vfs_ref_count` 查当前引用数；`vfs_ref_release_table` 在进程退出时批量释放该进程表持有的引用；`vfs_fd_refcount` 供系统调用查询。`vfs_alloc_fd` 成功分配槽位后 `vfs_ref_inc`（表满回滚返回 EMFILE），`vfs_close` 清槽前 `vfs_ref_dec`。
+- **`kernel/uproc.c`**：`uproc_exit` 清表前调用 `vfs_ref_release_table`，保证进程退出时引用表平衡。
+- **`kernel/syscall.c`**：新增 `XHG_SYS_FDREF` 分支，`a1=fd` 返回该 fd 背后文件的引用数，非法/已关闭 fd 返回 EINVAL。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_REF` 测试分支 `shell_fd_ref_test()`（挂载磁盘 MFS、启动 u_bl）与 `shell_fd_ref_verify()`（dmfs_verify、vfs_verify、vfs_ref_verify、vfs_all_free、vfs_ref_all_free 后读回 r.txt 比对）。
+- **`kernel/user.c` / `kernel/main.c` / `build.sh`**：`XHG_AUTO_FD_REF` 加入 AUTO 桩列表与分发，新增 `floppy_fdref.img` 构建分支，`PROGS=u_bl`。
+- **`user/u_bl.S`**：建 r.txt 写 10 字节，两次 open（fd1/fd2）FDREF 均为 2，各读 4 字节验证独立位置；关 fd1 后 FDREF fd2=1；关 fd2 后建 s.txt 写 1 字节、重开 FDREF=1，全部关闭后打印 `BL: ref ok` 退出 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（FD_REF 镜像 kernel.bin 26136 字节、`__bss_end` 67870720；默认镜像 kernel.bin 16388 字节、`__bss_end` 67301376，均 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_REF`：u_bl 打印 `BL: ref ok`、exit=0，`[frf] REF_OK`；`dmfs_verify`/`vfs_verify`/`vfs_ref_verify`/`vfs_all_free`/`vfs_ref_all_free` 全过，r.txt 读回 `REFTEST!!!`。
+- 既有模式回归全部通过：TEST、FAULT、WAIT、WAIT2、SEM、SEM2、SEM3、SEM4、FD_LOCK、FD_PERPROC、FD_QUOTA、FD_LIMIT、FD_GLOBAL、FD_SEEK、DISK、DISK_MULTI、DISK_UNLINK、DISK_USER、DISK_CONCURRENT、DISK_DEFRAG。
+
+### 尚未完成
+
+- 全局配额仍按 fd 槽位计数，尚未改为按「不同文件」计数（引用表已就绪，下一步可让 VFS_GLOBAL_FD_MAX 区分同文件多开）；`kfds` 回退表与用户进程表的统一配额；多进程并发写盘的真正并发分配、删除后碎片整理原子性、信号量跨通道公平性/销毁竞态、真实硬件多 CPU 回归。
+
 ## V1.24 — 2026-12-23
 
 ### 每 fd 独立文件偏移（seek / 读写位置）

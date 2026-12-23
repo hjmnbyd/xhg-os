@@ -98,6 +98,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_FD_SEEK)
     /* V1.24: per-fd independent file offset (seek/read/write position) regression. */
     shell_fd_seek_test();
+#elif defined(XHG_AUTO_FD_REF)
+    /* V1.25: same-file multi-open refcount regression. */
+    shell_fd_ref_test();
 #else
     shell_run_line("help");
 #endif

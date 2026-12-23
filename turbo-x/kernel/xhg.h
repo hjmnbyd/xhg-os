@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 24
-#define XHG_VERSION_STRING "XHG Turbo X V1.24"
+#define XHG_VERSION_MINOR 25
+#define XHG_VERSION_STRING "XHG Turbo X V1.25"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -53,7 +53,8 @@ typedef enum {
 #define XHG_SYS_SEM_DESTROY 18
 #define XHG_SYS_FD_LIMIT 19
 #define XHG_SYS_SEEK    20
-#define XHG_SYS_NR_MAX  XHG_SYS_SEEK
+#define XHG_SYS_FDREF   21
+#define XHG_SYS_NR_MAX  XHG_SYS_FDREF
 
 /* SEEK whence values (native XHG64, not Linux). */
 #define XHG_SEEK_SET 0
@@ -200,6 +201,18 @@ struct vfs_fd {
     u32 pos;    /* V1.24: per-open file offset; independent for each open */
 };
 
+/* V1.25: file-level open reference count. Multiple opens of the same backing
+ * file (same disk+idx) share one ref entry; each open increments, each close
+ * decrements. This distinguishes "same file opened N times" from "N distinct
+ * files" for future quota accounting. */
+#define VFS_REF_MAX 32
+struct vfs_ref {
+    int used;
+    int disk;
+    i32 idx;
+    u32 refs;
+};
+
 i32  vfs_open(const char *path, u32 flags);
 i32  vfs_read(i32 fd, void *buf, u64 len);
 i32  vfs_write(i32 fd, const void *buf, u64 len);
@@ -207,6 +220,16 @@ i32  vfs_seek(i32 fd, i64 off, u32 whence);
 i32  vfs_close(i32 fd);
 i32  vfs_unlink(const char *path);
 void vfs_list(void);
+/* V1.25: refcount accounting. vfs_ref_inc/dec are called from alloc/close;
+ * vfs_ref_release_table releases all refs held by a process table on exit;
+ * vfs_fd_refcount returns the backing file's refcount for a live fd. */
+i32  vfs_ref_inc(int disk, i32 idx);
+i32  vfs_ref_dec(int disk, i32 idx);
+u32  vfs_ref_count(int disk, i32 idx);
+void vfs_ref_release_table(struct vfs_fd *tab);
+i32  vfs_fd_refcount(i32 fd);
+i32  vfs_ref_verify(void);
+i32  vfs_ref_all_free(void);
 /* V1.19: fd table consistency and leak checks. V1.20: iterate all per-process
  * tables (and the kernel fallback table). */
 i32  vfs_verify(void);
@@ -272,6 +295,9 @@ void shell_fd_global_verify(void);
 /* V1.24: per-fd independent file offset (seek/read/write position) harnesses. */
 void shell_fd_seek_test(void);
 void shell_fd_seek_verify(void);
+/* V1.25: same-file multi-open refcount harnesses. */
+void shell_fd_ref_test(void);
+void shell_fd_ref_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);
