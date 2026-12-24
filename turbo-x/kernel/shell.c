@@ -1987,6 +1987,94 @@ void shell_fd_ref_verify(void)
 }
 #endif
 
+/* V1.26: distinct-file global budget. The harness lowers the file budget to
+ * 12, then u_bm opens a..l (12 distinct files), the 13th new file m.txt is
+ * rejected with EMFILE, reopening a.txt still succeeds, and after closing all
+ * files m.txt opens again. Only compiled into XHG_AUTO_FD_FILES. */
+#ifdef XHG_AUTO_FD_FILES
+extern const u8 _binary_u_bm_elf_start[];
+extern const u8 _binary_u_bm_elf_end[];
+
+void shell_fd_files_test(void)
+{
+    u16 base = 0x170;
+    if (!ata_probe(base)) {
+        base = 0x1F0;
+        if (!ata_probe(base)) {
+            console_puts("[flf] no ATA device found\n");
+            for (;;) asm volatile("hlt");
+        }
+    }
+    console_puts("[flf] ATA device on 0x");
+    print_dec((u64)base);
+    console_puts("\n");
+
+    if (dmfs_mount() != XHG_OK) {
+        console_puts("[flf] mount failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    /* Lower the distinct-file budget to 12 for this test. */
+    vfs_set_file_budget(12);
+
+    uproc_init();
+
+    u64 sz = (u64)_binary_u_bm_elf_end - (u64)_binary_u_bm_elf_start;
+    i32 pid = uproc_create("u_bm", _binary_u_bm_elf_start, sz);
+    if (pid < 0) {
+        console_puts("[flf] create failed\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    console_puts("[flf] launched u_bm\n");
+
+    u64 frame = uproc_enter_first();
+    if (!frame) {
+        console_puts("[flf] no ready process\n");
+        for (;;) asm volatile("hlt");
+    }
+    xhg_iretq_frame(frame);
+}
+
+void shell_fd_files_verify(void)
+{
+    if (dmfs_verify() != XHG_OK) {
+        console_puts("[flf] VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_verify() != XHG_OK) {
+        console_puts("[flf] FD_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_ref_verify() != XHG_OK) {
+        console_puts("[flf] REF_VERIFY_FAIL\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_all_free() != XHG_OK) {
+        console_puts("[flf] FD_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+    if (vfs_ref_all_free() != XHG_OK) {
+        console_puts("[flf] REF_LEAK\n");
+        for (;;) asm volatile("hlt");
+    }
+
+    i32 idx = dmfs_lookup("m.txt");
+    if (idx < 0) {
+        console_puts("[flf] missing m.txt\n");
+        for (;;) asm volatile("hlt");
+    }
+    static char mb[8];
+    for (u32 i = 0; i < sizeof(mb); i++) mb[i] = 0;
+    i32 r = dmfs_read(idx, mb, 1);
+    if (r != 1 || mb[0] != 'X') {
+        console_puts("[flf] m.txt content fail\n");
+        for (;;) asm volatile("hlt");
+    }
+    console_puts("[flf] FILES_OK\n");
+}
+#endif
+
 void shell_run_line(const char *line)
 {
     if (!line || xhg_strlen(line) == 0)

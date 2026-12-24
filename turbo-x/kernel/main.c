@@ -101,6 +101,9 @@ void kmain(void)
 #elif defined(XHG_AUTO_FD_REF)
     /* V1.25: same-file multi-open refcount regression. */
     shell_fd_ref_test();
+#elif defined(XHG_AUTO_FD_FILES)
+    /* V1.26: distinct-file global budget regression. */
+    shell_fd_files_test();
 #else
     shell_run_line("help");
 #endif

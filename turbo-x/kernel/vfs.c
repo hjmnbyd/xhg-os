@@ -25,6 +25,10 @@ static struct vfs_fd kfds[VFS_MAX_FD];
  * another open remains. */
 static struct vfs_ref vfs_refs[VFS_REF_MAX];
 
+/* V1.26: distinct-file budget (ref-table entries). Defaults to the ref-table
+ * ceiling; the AUTO test harness lowers it to exercise the rejection path. */
+static u32 vfs_file_budget = VFS_GLOBAL_FILE_MAX;
+
 static struct vfs_fd *current_table(void)
 {
     struct vfs_fd *t = uproc_fd_table();
@@ -150,6 +154,31 @@ u32 vfs_global_used(void)
     return n;
 }
 
+/* V1.26: number of distinct backing files currently open (live ref entries). */
+u32 vfs_global_files_used(void)
+{
+    u32 n = 0;
+    for (int i = 0; i < VFS_REF_MAX; i++) {
+        if (vfs_refs[i].used)
+            n++;
+    }
+    return n;
+}
+
+/* V1.26: lower the distinct-file budget (clamped to the ref-table ceiling). */
+void vfs_set_file_budget(u32 n)
+{
+    if (n > VFS_REF_MAX)
+        n = VFS_REF_MAX;
+    vfs_file_budget = n;
+}
+
+/* V1.26: XHG_SYS_FILES handler — current distinct-file count. */
+u32 vfs_files_used(void)
+{
+    return vfs_global_files_used();
+}
+
 static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
 {
     /* V1.22: honor the process's configurable fd cap (uproc_fd_limit returns
@@ -165,6 +194,12 @@ static i32 vfs_alloc_fd(struct vfs_fd *tab, int disk, i32 idx)
     /* V1.23: system-wide budget. Even when this process is under its own cap,
      * once the global pool is exhausted every open returns EMFILE. */
     if (vfs_global_used() >= VFS_GLOBAL_FD_MAX)
+        return XHG_EMFILE;
+    /* V1.26: distinct-file budget. Only a brand-new backing file (no existing
+     * ref entry) consumes a file slot; reopening an already-open file shares
+     * its ref entry and is allowed even when the file budget is full. */
+    if (vfs_ref_count(disk, idx) == 0 &&
+        vfs_global_files_used() >= vfs_file_budget)
         return XHG_EMFILE;
     for (int i = 0; i < VFS_MAX_FD; i++) {
         if (!tab[i].used) {

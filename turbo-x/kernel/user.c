@@ -66,6 +66,10 @@ void user_exit_halt(void)
     /* V1.25: after the refcount process exits, verify disk, fd/ref tables and content. */
     shell_fd_ref_verify();
 #endif
+#ifdef XHG_AUTO_FD_FILES
+    /* V1.26: after the distinct-file budget process exits, verify disk and tables. */
+    shell_fd_files_verify();
+#endif
     for (;;)
         asm volatile("hlt");
 }
@@ -81,7 +85,7 @@ void user_exit_halt(void)
     defined(XHG_AUTO_FD_LOCK) || defined(XHG_AUTO_FD_PERPROC) || \
     defined(XHG_AUTO_FD_QUOTA) || defined(XHG_AUTO_FD_LIMIT) || \
     defined(XHG_AUTO_FD_GLOBAL) || defined(XHG_AUTO_FD_SEEK) || \
-    defined(XHG_AUTO_FD_REF)
+    defined(XHG_AUTO_FD_REF) || defined(XHG_AUTO_FD_FILES)
 void user_launch(void) { /* AUTO harness owns launch */ }
 #else
 /* Embedded user ELF blobs produced by objcopy in build.sh. */

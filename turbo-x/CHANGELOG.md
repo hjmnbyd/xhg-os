@@ -1,5 +1,28 @@
 # XHG Turbo X 更新记录
 
+## V1.26 — 2026-12-24
+
+### 全局配额改为按「不同文件」计数（FILES）
+
+V1.23 的系统级全局配额按存活 fd 槽位计数，V1.25 又给同一文件多次 open 加了引用计数，但「重开同一个已打开文件」仍会占用全局 fd 名额，无法区分「开了 12 个不同文件」和「把同一个文件开了 12 次」。本版新增按 backing 文件（ref 表条目）计数的独立文件预算：只有打开一个当前未打开的新文件才消耗文件名额，重开已打开文件共享 ref 条目、不占新名额。
+
+- **`kernel/xhg.h`**：版本升到 V1.26；新增 `XHG_SYS_FILES=22`（`XHG_SYS_NR_MAX` 同步）；新增 `VFS_GLOBAL_FILE_MAX=32`（默认文件预算=ref 表上限，保证既有模式不受影响）；声明 `vfs_global_files_used`、`vfs_set_file_budget`、`vfs_files_used` 与 `shell_fd_files_test/verify`。
+- **`kernel/vfs.c`**：新增运行时 `vfs_file_budget`（默认 32）与 `vfs_set_file_budget`（钳制到 32）；`vfs_global_files_used()` 统计 used 的 `vfs_refs` 条目数；`vfs_files_used()` 供系统调用查询。`vfs_alloc_fd` 在全局 fd 槽位检查之后、`vfs_ref_inc` 之前：仅当 `vfs_ref_count(disk,idx)==0`（新文件）且 `vfs_global_files_used()>=vfs_file_budget` 时返回 `EMFILE(-11)`；重开已存在文件跳过该检查。
+- **`kernel/syscall.c`**：新增 `XHG_SYS_FILES` 分支，返回当前打开的不同文件数。
+- **`kernel/shell.c`**：新增 `XHG_AUTO_FD_FILES` 测试分支 `shell_fd_files_test()`（挂载磁盘 MFS、把文件预算降到 12、启动 u_bm）与 `shell_fd_files_verify()`（dmfs_verify、vfs_verify、vfs_ref_verify、vfs_all_free、vfs_ref_all_free 全过，读回 m.txt 比对 `X`，打印 `[flf] FILES_OK`）。
+- **`kernel/user.c` / `kernel/main.c` / `build.sh`**：`XHG_AUTO_FD_FILES` 加入 AUTO 桩列表与分发，新增 `floppy_fdfiles.img` 构建分支，`PROGS=u_bm`。
+- **`user/u_bm.S`**：依次开 a.txt..l.txt 共 12 个不同文件并各写 1 字节，FILES=12；第 13 个 m.txt 被拒 EMFILE(-11)；重开 a.txt 两次得 fd13/14 且 FILES 仍为 12，m.txt 再被拒；关 fd13/14 与 fd1..12 后 FILES=0，再开 m.txt 写 `X` 关闭，打印 `BM: files ok` 退出 0。
+
+### 校验
+
+- freestanding `-m64` 编译链接无警告，产物 ELF64 x86-64 静态，BSS 红线通过（FD_FILES 镜像 kernel.bin 26116 字节、`__bss_end` 67870720；默认镜像 kernel.bin 39844 字节、`__bss_end` 67883008，均 < 0x4500000）。
+- QEMU TCG（core2duo、128M、无 KVM）`XHG_AUTO_FD_FILES`：u_bm 打印 `BM: files ok`、exit=0，`[flf] FILES_OK`；`dmfs_verify`/`vfs_verify`/`vfs_ref_verify`/`vfs_all_free`/`vfs_ref_all_free` 全过，m.txt 读回 `X`。
+- 既有模式回归全部通过：TEST、FAULT（exit=270）、WAIT、WAIT2、SEM、SEM2、SEM3、SEM4、FD_LOCK、FD_PERPROC、FD_QUOTA、FD_LIMIT、FD_GLOBAL、FD_SEEK、FD_REF、DISK、DISK_MULTI、DISK_UNLINK、DISK_USER、DISK_CONCURRENT、DISK_DEFRAG。
+
+### 尚未完成
+
+- `kfds` 回退表与用户进程表的统一配额（fd 槽位与不同文件两套预算尚未合并）；多进程并发写盘的真正并发分配、删除后碎片整理原子性、信号量跨通道公平性/销毁竞态、真实硬件多 CPU 回归。
+
 ## V1.25 — 2026-12-23
 
 ### 同一文件多次 open 的文件级引用计数（FDREF）

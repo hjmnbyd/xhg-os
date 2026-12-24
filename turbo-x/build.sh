@@ -86,6 +86,9 @@ elif [ "${XHG_AUTO_FD_SEEK:-0}" = "1" ]; then
 elif [ "${XHG_AUTO_FD_REF:-0}" = "1" ]; then
     EXTRA_CFLAGS="-DXHG_AUTO_FD_REF"
     IMG_NAME="floppy_fdref.img"
+elif [ "${XHG_AUTO_FD_FILES:-0}" = "1" ]; then
+    EXTRA_CFLAGS="-DXHG_AUTO_FD_FILES"
+    IMG_NAME="floppy_fdfiles.img"
 fi
 CFLAGS="$CFLAGS $EXTRA_CFLAGS"
 
@@ -108,6 +111,8 @@ elif [ "${XHG_AUTO_FD_SEEK:-0}" = "1" ]; then
     PROGS="u_bk"
 elif [ "${XHG_AUTO_FD_REF:-0}" = "1" ]; then
     PROGS="u_bl"
+elif [ "${XHG_AUTO_FD_FILES:-0}" = "1" ]; then
+    PROGS="u_bm"
 elif [ "${XHG_AUTO_SEM4:-0}" = "1" ]; then
     PROGS="u_ah u_ai u_aj u_ak u_al u_am"
 elif [ "${XHG_AUTO_SEM3:-0}" = "1" ]; then

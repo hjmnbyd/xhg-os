@@ -13,8 +13,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 1
-#define XHG_VERSION_MINOR 25
-#define XHG_VERSION_STRING "XHG Turbo X V1.25"
+#define XHG_VERSION_MINOR 26
+#define XHG_VERSION_STRING "XHG Turbo X V1.26"
 
 /* Native XHG64 result codes. Negative values are errors. */
 typedef enum {
@@ -54,7 +54,8 @@ typedef enum {
 #define XHG_SYS_FD_LIMIT 19
 #define XHG_SYS_SEEK    20
 #define XHG_SYS_FDREF   21
-#define XHG_SYS_NR_MAX  XHG_SYS_FDREF
+#define XHG_SYS_FILES   22
+#define XHG_SYS_NR_MAX  XHG_SYS_FILES
 
 /* SEEK whence values (native XHG64, not Linux). */
 #define XHG_SEEK_SET 0
@@ -191,6 +192,11 @@ void xhg_switch_full(u64 *old_rsp, u64 new_rsp);
  * fallback table). A process may still be under its own per-process cap, but
  * once the global budget is exhausted every open returns EMFILE. */
 #define VFS_GLOBAL_FD_MAX 20
+/* V1.26: system-wide cap on distinct backing files (ref-table entries), not
+ * fd slots. Reopening an already-open file does not consume a new file slot;
+ * the budget defaults to the ref-table ceiling and is lowered by the AUTO
+ * test harness. */
+#define VFS_GLOBAL_FILE_MAX 32
 
 /* V1.20: per-process fd entry. Each user process owns its own table; fd
  * numbers are local to the process, so two processes may both use fd 1. */
@@ -230,6 +236,12 @@ void vfs_ref_release_table(struct vfs_fd *tab);
 i32  vfs_fd_refcount(i32 fd);
 i32  vfs_ref_verify(void);
 i32  vfs_ref_all_free(void);
+/* V1.26: distinct-file budget. vfs_global_files_used counts live ref entries;
+ * vfs_set_file_budget lowers the ceiling (test harness); vfs_files_used is
+ * the XHG_SYS_FILES syscall handler. */
+u32  vfs_global_files_used(void);
+void vfs_set_file_budget(u32 n);
+u32  vfs_files_used(void);
 /* V1.19: fd table consistency and leak checks. V1.20: iterate all per-process
  * tables (and the kernel fallback table). */
 i32  vfs_verify(void);
@@ -298,6 +310,9 @@ void shell_fd_seek_verify(void);
 /* V1.25: same-file multi-open refcount harnesses. */
 void shell_fd_ref_test(void);
 void shell_fd_ref_verify(void);
+/* V1.26: distinct-file global budget harnesses. */
+void shell_fd_files_test(void);
+void shell_fd_files_verify(void);
 
 /* elf.c */
 u64  elf_load(const void *image, u64 size);

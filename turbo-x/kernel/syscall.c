@@ -185,6 +185,10 @@ u64 xhg_syscall(struct xhg_frame *f, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64
          * file (counts all opens across processes), or a negative XHG code. */
         return (u64)vfs_fd_refcount((i32)a1);
 
+    case XHG_SYS_FILES:
+        /* V1.26: return the number of distinct backing files currently open. */
+        return (u64)vfs_files_used();
+
     case XHG_SYS_OPEN: {
         /* V1.2: validate the user path pointer byte-by-byte and copy it into
          * a kernel buffer before touching the MFS. */
